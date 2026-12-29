@@ -51,9 +51,9 @@ export default function BusCardList({
       <div className="route-context">
         <div className="route-context-leg">
           <div className="route-context-title">
-            <span>{data?.boardingStop?.shortName || (isMorning ? "Hi-Tech BS" : "Surampalem Gate")}</span>
+            <span>{data?.boardingStop?.shortName || (isMorning ? "Hi-Tech BS" : "Pragati Gate")}</span>
             <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>→</span>
-            <span>{data?.destinationStop?.shortName || (isMorning ? "Surampalem Gate" : "Hi-Tech BS")}</span>
+            <span>{data?.destinationStop?.shortName || (isMorning ? "Pragati Gate" : "Hi-Tech BS")}</span>
           </div>
           <div className="route-context-meta">
             <span>{walkMins} min walk</span>

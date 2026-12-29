@@ -87,7 +87,10 @@ test("ingestCorridorVehicles filters off-corridor buses, deduplicates plates, an
   assert.equal(eveningResp.buses.length, 1);
   assert.equal(eveningResp.buses[0].plate, "AP05Z2222");
   assert.equal(eveningResp.buses[0].approachState, "STALE");
-  assert.ok(eveningResp.buses[0].distanceKm > 8 && eveningResp.buses[0].distanceKm < 11);
+  assert.ok(
+    eveningResp.buses[0].distanceKm > 10 && eveningResp.buses[0].distanceKm < 12.5,
+    `Expected ~11.2 km from Pragati Gate to Peddapuram, got ${eveningResp.buses[0].distanceKm}`
+  );
 
   // Morning mode from Rajanagaram? Check eastBus is already past Rajanagaram (18.3 km vs 28.7 km)
   const morningFromSurampalem = buildCorridorResponse(
@@ -113,7 +116,7 @@ test("road-curve bearing alignment classifies westbound Samarlakota-to-Peddapura
       id: "curve1",
       vehicle: {
         trip: { tripId },
-        position: { latitude: 17.0618, longitude: 82.1297, bearing: 324.2, speed: 14 },
+        position: { latitude: 17.06269, longitude: 82.16227, bearing: 324.2, speed: 14 },
         timestamp: String(nowSec - 10),
         vehicle: { label: "AP39VA6282", licensePlate: "AP39VA6282" },
       },
@@ -143,4 +146,53 @@ test("terminus loop exiting Rajamahendravaram respects GTFS dirHint over exit be
   const snap = ingestCorridorVehicles(rawEntities, index, new Map(), nowSec);
   assert.equal(snap.buses[0].direction, "westbound");
   assert.equal(snap.buses[0].directionReason, "gtfs-trip");
+});
+
+test("evening default stop is Pragati Engineering College Gate and buses snap onto the road", () => {
+  const pragati = index.stops.find((s) => s.id === "surampalem-pragati");
+  assert.ok(pragati, "Expected surampalem-pragati stop");
+  assert.equal(pragati.shortName, "Pragati Gate");
+  assert.ok(Math.abs(pragati.lat - 17.08498) < 0.001, `Unexpected Pragati lat: ${pragati.lat}`);
+  assert.ok(Math.abs(pragati.lng - 82.05488) < 0.001, `Unexpected Pragati lng: ${pragati.lng}`);
+
+  const nowSec = 1798543500;
+  const tripId = Object.keys(index.trips).find((id) => index.trips[id][1] === "PV");
+  const rawEntities = [
+    // Slightly north of ADB Road near Rangampeta (~150m off) — should snap onto corridorLine
+    {
+      id: "snap1",
+      vehicle: {
+        trip: { tripId },
+        position: { latitude: 17.0910, longitude: 81.9859, bearing: 90, speed: 11 },
+        timestamp: String(nowSec - 10),
+        vehicle: { label: "AP05Z7777", licensePlate: "AP05Z7777" },
+      },
+    },
+    // Mid-corridor bus ~2.5 km off ADB Road — should be dropped by tightened 0.65 km buffer
+    {
+      id: "off1",
+      vehicle: {
+        trip: { tripId },
+        position: { latitude: 17.108, longitude: 82.065, bearing: 90, speed: 11 },
+        timestamp: String(nowSec - 10),
+        vehicle: { label: "AP05Z8888", licensePlate: "AP05Z8888" },
+      },
+    },
+    // Same plate as snap1 on a DIFFERENT simultaneous entity (unmatched far off-corridor vs matched on-corridor)
+    {
+      id: "dup_other_trip",
+      vehicle: {
+        position: { latitude: 17.118, longitude: 82.094, bearing: 320, speed: 8 },
+        timestamp: String(nowSec - 5),
+        vehicle: { label: "AP05Z7777", licensePlate: "AP05Z7777" },
+      },
+    },
+  ];
+  const snap = ingestCorridorVehicles(rawEntities, index, new Map(), nowSec);
+  assert.equal(snap.buses.length, 1);
+  const b = snap.buses[0];
+  assert.equal(b.plate, "AP05Z7777");
+  assert.equal(b.snappedToRoad, true);
+  assert.ok(b.rawLat !== b.lat, "Expected rawLat to differ from snapped lat");
+  assert.ok(b.perpDistKm > 0.05 && b.perpDistKm < 0.3, `Unexpected perpDistKm: ${b.perpDistKm}`);
 });

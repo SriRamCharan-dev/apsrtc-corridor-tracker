@@ -44,7 +44,9 @@ export function projectOntoCorridor(lat, lng, line) {
   let bestDist = Infinity;
   let bestKm = 0;
   let bestSeg = 0;
-  let bestTangent = 90;
+  let bestRawTangent = 90;
+  let bestSnapLat = lat;
+  let bestSnapLng = lng;
 
   for (let i = 0; i < line.length - 1; i++) {
     const [lat1, lng1, km1] = line[i];
@@ -73,12 +75,15 @@ export function projectOntoCorridor(lat, lng, line) {
       bestDist = d;
       bestKm = km1 + t * (km2 - km1);
       bestSeg = i;
-      bestTangent = bearingDeg(lat1, lng1, lat2, lng2);
+      bestRawTangent = bearingDeg(lat1, lng1, lat2, lng2);
+      bestSnapLat = cLat;
+      bestSnapLng = cLng;
     }
   }
 
   const targetKm = Number(bestKm.toFixed(2));
   // Smooth tangent over a ±1.5 km corridor window so tiny bus-stand U-turns don't flip direction
+  let bestTangent = bestRawTangent;
   let backIdx = bestSeg;
   while (backIdx > 0 && targetKm - line[backIdx][2] < 1.5) backIdx--;
   let fwdIdx = Math.min(line.length - 1, bestSeg + 1);
@@ -92,6 +97,9 @@ export function projectOntoCorridor(lat, lng, line) {
     perpDistKm: Number(bestDist.toFixed(3)),
     segmentIdx: bestSeg,
     tangentEastDeg: Number(bestTangent.toFixed(1)),
+    rawTangentEastDeg: Number(bestRawTangent.toFixed(1)),
+    snapLat: Number(bestSnapLat.toFixed(5)),
+    snapLng: Number(bestSnapLng.toFixed(5)),
   };
 }
 

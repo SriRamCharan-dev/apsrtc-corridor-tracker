@@ -51,7 +51,7 @@ CANONICAL_STOPS = [
     {"id": "23300", "name": "Vadisaleru", "shortName": "Vadisaleru", "lat": 17.07797, "lng": 81.94648, "isPreset": False},
     {"id": "12801", "name": "Rangampeta", "shortName": "Rangampeta", "lat": 17.08965, "lng": 81.98590, "isPreset": True},
     {"id": "1665481991928", "name": "Kotapadu Ramesampeta", "shortName": "Ramesampeta", "lat": 17.08465, "lng": 82.04898, "isPreset": False},
-    {"id": "surampalem-pragati", "name": "Pragati Engg. College Gate (Surampalem)", "shortName": "Surampalem Gate", "lat": 17.08334, "lng": 82.06548, "isPreset": True, "defaultEvening": True, "note": "ADB Road college gate (editable in Settings)"},
+    {"id": "surampalem-pragati", "name": "Pragati Engg. College Gate (Surampalem)", "shortName": "Pragati Gate", "lat": 17.08498, "lng": 82.05488, "isPreset": True, "defaultEvening": True, "note": "Pragati Engineering College Gate on ADB Road (SH15, Surampalem)"},
     {"id": "1593682299334", "name": "Puttagodugula Factory", "shortName": "Puttagodugula", "lat": 17.08198, "lng": 82.08682, "isPreset": False},
     {"id": "11641", "name": "Peddapuram", "shortName": "Peddapuram", "lat": 17.07530, "lng": 82.14341, "isPreset": True},
     {"id": "13411", "name": "Samarlakota", "shortName": "Samarlakota", "lat": 17.04604, "lng": 82.16825, "isPreset": True},

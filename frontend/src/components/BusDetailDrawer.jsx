@@ -95,7 +95,11 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
               <strong className="mono" style={{ fontSize: 12 }}>
                 {bus.lat.toFixed(4)}, {bus.lng.toFixed(4)}
               </strong>
-              <div className="field-hint">Headsign: {bus.headsign}</div>
+              <div className="field-hint">
+                {bus.snappedToRoad && typeof bus.perpDistKm === "number"
+                  ? `Snapped (${Math.round(bus.perpDistKm * 1000)}m GPS offset) · ${bus.headsign}`
+                  : `Headsign: ${bus.headsign}`}
+              </div>
             </div>
           </div>
 

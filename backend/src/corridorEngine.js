@@ -12,8 +12,12 @@ const MIN_MOVING_SPEED_KMH = 12;
 const MAX_PLAUSIBLE_SPEED_KMH = 80;
 const PASSED_GRACE_KM = 0.45;
 const MAX_PASSED_DISPLAY_KM = 4.5;
-const CORRIDOR_MATCH_BUFFER_KM = 4.0;
-const UNMATCHED_ADB_BUFFER_KM = 0.35;
+const CORRIDOR_MATCH_BUFFER_KM = 0.65;
+const TERMINUS_MATCH_BUFFER_KM = 1.8;
+const UNMATCHED_ADB_BUFFER_KM = 0.25;
+const SPUR_HITECH_KM = 3.19;
+const SPUR_TOTAL_KM = 6.44;
+const MAIN_LALACHERUVU_KM = 5.92;
 
 export const OCCUPANCY_LABELS = {
   EMPTY: { label: "Empty", short: "Empty", level: 0 },
@@ -178,12 +182,20 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
     }
 
     const proj = projectOntoCorridor(lat, lng, corridorLine);
-    const spurDist = hiTechSpur?.length ? distanceToSimplePolylineKm(lat, lng, hiTechSpur) : Infinity;
+    const hasWeightedSpur = hiTechSpur?.length >= 2 && hiTechSpur[0].length >= 3;
+    const spurProj = hasWeightedSpur ? projectOntoCorridor(lat, lng, hiTechSpur) : null;
+    const spurDist = spurProj
+      ? spurProj.perpDistKm
+      : hiTechSpur?.length
+        ? distanceToSimplePolylineKm(lat, lng, hiTechSpur)
+        : Infinity;
     const effectivePerpKm = Math.min(proj.perpDistKm, spurDist);
 
+    const isTerminusZone = lng <= 81.805 || lng >= 82.22;
+    const maxMatchedBuffer = isTerminusZone ? TERMINUS_MATCH_BUFFER_KM : CORRIDOR_MATCH_BUFFER_KM;
     const isOnCorridorTrip = Boolean(tripTuple);
-    if (isOnCorridorTrip && effectivePerpKm > CORRIDOR_MATCH_BUFFER_KM) {
-      // Trip serves ADB Road, but bus is currently far off-corridor (e.g., Kadapa/Tirupati)
+    if (isOnCorridorTrip && effectivePerpKm > maxMatchedBuffer) {
+      // Trip serves ADB Road, but bus is currently off-corridor
       continue;
     }
 
@@ -198,12 +210,16 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
     }
 
     const ts = Number(v?.timestamp || 0) || Math.floor(nowSec);
-    const existing = dedupedByPlate.get(plate);
+    // Deduplicate by (plate, tripId) so two different simultaneous trips sharing a plate don't collide and jump across the map
+    const dedupeKey = tripId ? `${plate}::${tripId}` : entity.id || plate;
+    const existing = dedupedByPlate.get(dedupeKey);
     if (existing && existing.ts >= ts) {
       continue;
     }
 
-    dedupedByPlate.set(plate, {
+    const onSpur = Boolean(spurProj && spurDist < proj.perpDistKm && spurDist <= 0.45 && spurProj.km <= SPUR_TOTAL_KM - 0.15);
+
+    dedupedByPlate.set(dedupeKey, {
       entityId: entity.id || plate,
       plate,
       lat,
@@ -218,22 +234,35 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       routeId: v?.trip?.routeId || (tripTuple ? routes[tripTuple[0]]?.[0] : null),
       tripTuple,
       proj,
-      onSpur: spurDist < proj.perpDistKm && spurDist <= 0.6,
+      spurProj,
+      onSpur,
     });
   }
 
   const buses = [];
   for (const item of dedupedByPlate.values()) {
-    const km = item.onSpur ? 0.0 : item.proj.km;
+    const activeProj = item.onSpur && item.spurProj ? item.spurProj : item.proj;
+    // Map Hi-Tech spur smoothly onto corridor chainage (Hi-Tech BS = 0 km -> Lalacheruvu = 5.92 km)
+    const km = item.onSpur && item.spurProj
+      ? item.spurProj.km <= SPUR_HITECH_KM
+        ? 0.0
+        : Number(
+            (
+              ((item.spurProj.km - SPUR_HITECH_KM) / (SPUR_TOTAL_KM - SPUR_HITECH_KM)) *
+              MAIN_LALACHERUVU_KM
+            ).toFixed(2)
+          )
+      : item.proj.km;
 
     // Update rolling position history (max 6 samples, pruned > 15 min)
-    let hist = historyMap.get(item.plate) || [];
+    const histKey = item.tripId ? `${item.plate}::${item.tripId}` : item.entityId;
+    let hist = historyMap.get(histKey) || [];
     hist = hist.filter((h) => item.ts - h.ts <= 900 && item.ts >= h.ts);
     const last = hist[hist.length - 1];
     if (!last || last.ts !== item.ts) {
       hist.push({ ts: item.ts, km, lat: item.lat, lng: item.lng });
       if (hist.length > 6) hist = hist.slice(-6);
-      historyMap.set(item.plate, hist);
+      historyMap.set(histKey, hist);
     }
 
     let deltaKm = null;
@@ -248,12 +277,20 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
     const dirHint = tripTuple ? tripTuple[3] : "";
     const { direction, reason: directionReason } = inferDirection(
       item.bearing,
-      item.proj.tangentEastDeg,
+      activeProj.tangentEastDeg,
       deltaKm,
       dirHint,
       km,
       item.rawSpeedKmh
     );
+
+    // Snap display marker strictly onto the ADB Road (or Hi-Tech spur) centerline and align visual heading with the road lane
+    const roadBearing =
+      direction === "westbound"
+        ? Number(((activeProj.rawTangentEastDeg + 180) % 360).toFixed(1))
+        : direction === "eastbound"
+          ? activeProj.rawTangentEastDeg
+          : item.bearing;
 
     const { effectiveSpeedKmh, speedSource } = computeEffectiveSpeed(item.rawSpeedKmh, hist);
     const ageSeconds = Math.max(0, Math.round(nowSec - item.ts));
@@ -303,12 +340,16 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       stopsAtGate,
       headsign,
       stopSequence,
-      lat: Number(item.lat.toFixed(5)),
-      lng: Number(item.lng.toFixed(5)),
+      lat: activeProj.snapLat,
+      lng: activeProj.snapLng,
+      rawLat: Number(item.lat.toFixed(5)),
+      rawLng: Number(item.lng.toFixed(5)),
       corridorKm: km,
-      perpDistKm: item.proj.perpDistKm,
-      bearing: item.bearing,
-      compass: bearingToCompass(item.bearing),
+      perpDistKm: activeProj.perpDistKm,
+      snappedToRoad: true,
+      bearing: roadBearing,
+      rawBearing: item.bearing,
+      compass: bearingToCompass(roadBearing),
       direction,
       directionReason,
       speedKmh: item.rawSpeedKmh !== null ? Math.round(item.rawSpeedKmh) : null,

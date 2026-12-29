@@ -480,7 +480,7 @@ select {
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: transform 0.16s ease, filter 0.16s ease;
+  transition: scale 0.16s ease, filter 0.16s ease;
   padding: 0;
 }
 
@@ -493,7 +493,7 @@ select {
 
 .bus-marker:hover,
 .bus-marker.selected {
-  transform: scale(1.18);
+  scale: 1.18;
   filter: drop-shadow(0 0 8px rgba(11, 99, 206, 0.55));
   z-index: 20;
 }

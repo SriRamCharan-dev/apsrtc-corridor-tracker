@@ -474,8 +474,8 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: var(--brand);
   color: #fff;
@@ -484,6 +484,18 @@ select {
   cursor: pointer;
   transition: transform 0.16s ease, box-shadow 0.16s ease;
   padding: 0;
+}
+
+.bus-marker-emoji {
+  display: block;
+  font-size: 19px;
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+
+.bus-marker-emoji.east {
+  transform: scaleX(-1);
 }
 
 .bus-marker:hover,

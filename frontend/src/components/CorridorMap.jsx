@@ -114,9 +114,9 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
-function createBusArrowSvg(deg) {
-  const rotation = typeof deg === "number" && Number.isFinite(deg) ? deg : 0;
-  return `<svg viewBox="0 0 24 24" width="18" height="18" style="transform:rotate(${rotation}deg);display:block;" fill="currentColor" aria-hidden="true"><path d="M12 2L19 20L12 16L5 20L12 2Z"/></svg>`;
+function createBusEmoji(direction) {
+  const cls = direction === "eastbound" ? "bus-marker-emoji east" : "bus-marker-emoji";
+  return `<span class="${cls}" aria-hidden="true">🚌</span>`;
 }
 
 export default function CorridorMap({
@@ -305,8 +305,8 @@ export default function CorridorMap({
             : `${bus.etaMins}m`
           : "";
 
-      const html = `${etaTag ? `<span class="bus-marker-eta">${etaTag}</span>` : ""}${createBusArrowSvg(
-        bus.bearing
+      const html = `${etaTag ? `<span class="bus-marker-eta">${etaTag}</span>` : ""}${createBusEmoji(
+        bus.direction
       )}`;
 
       const existing = busMarkersRef.current.get(bus.id);

@@ -205,6 +205,8 @@ export default function App() {
           selectedBusId={selectedBusId}
           onSelectBus={handleSelectBus}
           onOpenSettings={() => setSettingsOpen(true)}
+          mapExpanded={mapExpanded}
+          onToggleExpand={() => setMapExpanded((v) => !v)}
           loading={loading}
           error={error}
         />

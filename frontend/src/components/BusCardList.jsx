@@ -34,6 +34,8 @@ export default function BusCardList({
   selectedBusId,
   onSelectBus,
   onOpenSettings,
+  mapExpanded,
+  onToggleExpand,
   loading,
   error,
 }) {
@@ -47,6 +49,17 @@ export default function BusCardList({
 
   return (
     <aside className="panel" aria-label="Approaching buses">
+      {/* Mobile bottom-sheet handle to expand/collapse map */}
+      <button
+        type="button"
+        className="sheet-handle-btn"
+        onClick={onToggleExpand}
+        aria-label={mapExpanded ? "Expand bus list" : "Expand live map"}
+        aria-expanded={Boolean(!mapExpanded)}
+      >
+        <span className="sheet-handle-bar" aria-hidden="true" />
+      </button>
+
       {/* Route context strip */}
       <div className="route-context">
         <div className="route-context-leg">

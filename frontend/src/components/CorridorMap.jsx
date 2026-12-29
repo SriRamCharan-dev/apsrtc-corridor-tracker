@@ -269,11 +269,12 @@ export default function CorridorMap({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const fitPad = window.innerWidth < 640 ? 26 : 44;
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: buildInlineMapStyle(),
       bounds: CORRIDOR_BOUNDS,
-      fitBoundsOptions: { padding: 44 },
+      fitBoundsOptions: { padding: fitPad },
       attributionControl: { compact: true },
       preserveDrawingBuffer: true,
       canvasContextAttributes: { preserveDrawingBuffer: true },
@@ -301,8 +302,14 @@ export default function CorridorMap({
       }
     });
 
+    const ro = new ResizeObserver(() => {
+      map.resize();
+    });
+    ro.observe(containerRef.current);
+
     mapRef.current = map;
     return () => {
+      ro.disconnect();
       busMarkersRef.current.forEach((m) => m.remove());
       busMarkersRef.current.clear();
       stopMarkersRef.current.forEach((m) => m.remove());
@@ -351,7 +358,7 @@ export default function CorridorMap({
 
       if (!hasFittedRef.current) {
         hasFittedRef.current = true;
-        map.fitBounds(CORRIDOR_BOUNDS, { padding: 44, duration: 0 });
+        map.fitBounds(CORRIDOR_BOUNDS, { padding: window.innerWidth < 640 ? 26 : 44, duration: 0 });
       }
     };
 
@@ -475,7 +482,10 @@ export default function CorridorMap({
   }, [selectedBusId, buses]);
 
   const handleFitCorridor = () => {
-    mapRef.current?.fitBounds(CORRIDOR_BOUNDS, { padding: 38, duration: 500 });
+    mapRef.current?.fitBounds(CORRIDOR_BOUNDS, {
+      padding: window.innerWidth < 640 ? 26 : 38,
+      duration: 500,
+    });
   };
 
   const handleFocusBoarding = () => {

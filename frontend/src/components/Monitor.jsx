@@ -78,7 +78,7 @@ export function Alert({bus,stop}) {
     {watch && <span>{watch.label} · until {new Date(watch.until*1000).toLocaleTimeString()}
       <button className="icon-btn" disabled={busy} onClick={() => update(true)} aria-label="Cancel alert">×</button></span>}
     {reason || <>
-      <small>One push when the earliest ETA reaches 5 min or less. Saves this trip, preset stop and push subscription for this 2-hour watch.</small>
+      <small>Checks every 2 min. One push when the earliest ETA is 5 min or less. Saves this trip, preset stop and push subscription for this 2-hour watch.</small>
       <button className="btn-primary" disabled={busy} onClick={() => update(false)}>
         {watch ? "Replace alert" : "Notify me"} · {bus.plate}
       </button>

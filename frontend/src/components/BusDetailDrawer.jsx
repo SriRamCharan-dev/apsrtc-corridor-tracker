@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { formatAge, getGateBadgeInfo } from "../lib/defaults";
+import { formatAge, getFreshnessBadgeInfo, getGateBadgeInfo } from "../lib/defaults";
 
 const SPEED_SOURCE_LABELS = {
   rolling: "Rolling average (GPS + history)",
@@ -19,7 +19,9 @@ const DIR_REASON_LABELS = {
 export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
   if (!bus) return null;
   const gateBadge = getGateBadgeInfo(bus);
+  const freshBadge = getFreshnessBadgeInfo(bus);
   const boardingShort = boardingStop?.shortName || "";
+  const check = bus.boardingCheck;
 
   return (
     <div
@@ -44,15 +46,33 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
 
         <div className="modal-body">
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <span className={`badge ${gateBadge.cls}`}>{bus.serviceLabel}</span>
-            <span className={`badge ${bus.isStale ? "badge-stale" : "badge-live"}`}>
-              {bus.isStale ? `Stale GPS · ${formatAge(bus.ageSeconds)}` : `Live · ${formatAge(bus.ageSeconds)}`}
-            </span>
+            <span className={`badge ${gateBadge.cls}`}>{gateBadge.label}</span>
+            <span className={`badge ${freshBadge.cls}`}>{freshBadge.label}</span>
             <span className="badge badge-nonstop">
               {bus.direction === "eastbound" ? "Eastbound" : "Westbound"} ({bus.compass})
             </span>
             {bus.serviceNo && <span className="badge badge-nonstop">Svc #{bus.serviceNo}</span>}
           </div>
+
+          {check && (
+            <div className={`notice-banner ${bus.isStale ? "" : "reality-box"}`}>
+              <div>
+                <strong>Reality check:</strong> {check.boardingDetail}{" "}
+                {check.destDetail && <span>{check.destDetail}</span>}{" "}
+                {bus.isStale ? (
+                  <span>
+                    No GPS update for {formatAge(bus.ageSeconds)} — this pin may already have passed or ended its trip.
+                  </span>
+                ) : bus.freshness === "delayed" ? (
+                  <span>
+                    Last GPS ping was {formatAge(bus.ageSeconds)} (slight lag; APSRTC normally updates every 1.5–3 min).
+                  </span>
+                ) : (
+                  <span>GPS is fresh ({formatAge(bus.ageSeconds)}).</span>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="detail-grid">
             <div className="detail-stat">

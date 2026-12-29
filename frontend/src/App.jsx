@@ -105,25 +105,31 @@ export default function App() {
   const elapsedSinceFetch = lastFetchedMs ? Math.max(0, Math.round((tickNowMs - lastFetchedMs) / 1000)) : 0;
 
   // Apply live per-second age progression & user filter chip
-  const staleLimit = data?.staleThresholdSeconds || 120;
+  const delayedLimit = data?.delayedThresholdSeconds || 180;
+  const staleLimit = data?.staleThresholdSeconds || 360;
   const filteredBuses = useMemo(() => {
     const raw = data?.buses || [];
     const hydrated = raw.map((b) => {
       const ageSeconds = b.ageSeconds + elapsedSinceFetch;
+      const freshness =
+        ageSeconds > staleLimit ? "stale" : ageSeconds > delayedLimit ? "delayed" : "live";
       return {
         ...b,
         ageSeconds,
-        isStale: b.isStale || ageSeconds > staleLimit,
+        freshness,
+        isStale: freshness === "stale",
       };
     });
 
     return hydrated.filter((b) => {
-      if (filter === "gate") return b.stopsAtGate === true;
-      if (filter === "express") return b.serviceCategory === "express";
-      if (filter === "liveOnly") return !b.isStale;
+      if (filter === "gate") return b.boardingCheck?.stopsAtYou === "yes" || b.stopsAtGate === true;
+      if (filter === "express")
+        return b.boardingCheck?.stopsAtYou === "maybe" || b.serviceCategory === "express";
+      if (filter === "nonstop")
+        return b.boardingCheck?.stopsAtYou === "no" || b.serviceCategory === "nonstop";
       return true;
     });
-  }, [data?.buses, filter, elapsedSinceFetch, staleLimit]);
+  }, [data?.buses, filter, elapsedSinceFetch, delayedLimit, staleLimit]);
 
   const allDisplayBuses = useMemo(() => {
     const passed = (data?.passedBuses || []).map((b) => ({

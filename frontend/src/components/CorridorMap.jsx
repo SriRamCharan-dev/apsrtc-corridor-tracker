@@ -152,10 +152,10 @@ const BUS_PALETTES = {
 function create3DBusSvg(bus) {
   const paletteKey = bus.isStale
     ? "stale"
-    : bus.serviceCategory === "express"
-      ? "express"
-      : bus.serviceCategory === "nonstop"
-        ? "nonstop"
+    : bus.boardingCheck?.stopsAtYou === "no" || bus.serviceCategory === "nonstop" || !bus.tripMatched
+      ? "nonstop"
+      : bus.boardingCheck?.stopsAtYou === "maybe" || bus.serviceCategory === "express"
+        ? "express"
         : "gate";
   const p = BUS_PALETTES[paletteKey];
   const uid = escapeHtml(String(bus.id || "b").replace(/[^a-zA-Z0-9_-]/g, ""));
@@ -545,19 +545,19 @@ export default function CorridorMap({
 
       <div className="map-legend" aria-label="Map marker legend">
         <span className="legend-item">
-          <i className="legend-swatch boarding" /> Boarding
+          <i className="legend-swatch boarding" /> Your stop
         </span>
         <span className="legend-item">
-          <i className="legend-swatch gate" /> Pallevelugu
+          <i className="legend-swatch gate" /> Stops here
         </span>
         <span className="legend-item">
-          <i className="legend-swatch express" /> Express
+          <i className="legend-swatch express" /> May stop
         </span>
         <span className="legend-item">
-          <i className="legend-swatch nonstop" /> Non-Stop
+          <i className="legend-swatch nonstop" /> Non-stop / Check
         </span>
         <span className="legend-item">
-          <i className="legend-swatch stale" /> Stale (&gt;2m)
+          <i className="legend-swatch stale" /> Old GPS (&gt;6m)
         </span>
       </div>
     </section>

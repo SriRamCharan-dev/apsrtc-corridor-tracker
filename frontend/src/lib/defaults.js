@@ -57,13 +57,22 @@ export function formatAge(seconds) {
 }
 
 export function formatLeaveHeadline(bus, walkMins) {
-  if (!bus) return { text: "No live bus yet", tone: "neutral" };
-  if (bus.isStale) return { text: `Stale GPS · ~${bus.etaMins}m`, tone: "warn" };
+  if (!bus) return { text: "No active buses yet", tone: "neutral" };
+  if (bus.isStale) return { text: `Last seen ~${bus.etaMins}m away`, tone: "warn" };
+  if (bus.boardingCheck?.stopsAtYou === "no") {
+    return {
+      text: bus.etaMins === 0 ? "Non-stop passing now" : `Non-stop in ${bus.etaMins} min${bus.etaMins === 1 ? "" : "s"}`,
+      tone: "neutral",
+    };
+  }
   if (bus.approachState === "ARRIVING" || bus.etaMins === 0) {
     return { text: "Arriving now", tone: "live" };
   }
   if (bus.leaveInMins > 0) {
-    return { text: `Leave in ${bus.leaveInMins} min${bus.leaveInMins === 1 ? "" : "s"}`, tone: bus.leaveInMins <= 2 ? "live" : "primary" };
+    return {
+      text: `Leave in ${bus.leaveInMins} min${bus.leaveInMins === 1 ? "" : "s"}`,
+      tone: bus.leaveInMins <= 2 ? "live" : "primary",
+    };
   }
   if (bus.leaveInMins >= -1) {
     return { text: "Leave now", tone: "live" };
@@ -72,10 +81,27 @@ export function formatLeaveHeadline(bus, walkMins) {
 }
 
 export function getGateBadgeInfo(bus) {
-  if (!bus?.tripMatched) return { label: "GPS Unassigned", cls: "badge-nonstop" };
-  if (bus.stopsAtGate === true) return { label: "Stops at Gate", cls: "badge-gate" };
-  if (bus.stopsAtGate === "limited") return { label: "Express", cls: "badge-express" };
-  return { label: "Non-Stop", cls: "badge-nonstop" };
+  const check = bus?.boardingCheck;
+  if (check?.stopsAtYou === "yes") return { label: "Stops here", cls: "badge-gate" };
+  if (check?.stopsAtYou === "maybe") return { label: "May stop", cls: "badge-express" };
+  if (check?.stopsAtYou === "no") return { label: "Likely skips", cls: "badge-nonstop" };
+  if (check?.stopsAtYou === "unknown") return { label: "Check board", cls: "badge-nonstop" };
+  if (!bus?.tripMatched) return { label: "Check board", cls: "badge-nonstop" };
+  if (bus.stopsAtGate === true) return { label: "Stops here", cls: "badge-gate" };
+  if (bus.stopsAtGate === "limited") return { label: "May stop", cls: "badge-express" };
+  return { label: "Likely skips", cls: "badge-nonstop" };
+}
+
+export function getFreshnessBadgeInfo(bus) {
+  const age = formatAge(bus?.ageSeconds);
+  const f = bus?.freshness || (bus?.isStale ? "stale" : "live");
+  if (f === "stale") {
+    return { tier: "stale", label: `Old GPS · ${age}`, cls: "badge-stale" };
+  }
+  if (f === "delayed") {
+    return { tier: "delayed", label: `~${age}`, cls: "badge-delayed" };
+  }
+  return { tier: "live", label: `Live · ${age}`, cls: "badge-live" };
 }
 
 export function getOccupancyBars(occ) {

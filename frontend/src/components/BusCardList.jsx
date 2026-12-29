@@ -3,6 +3,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, Clock, Navigation, Users } fr
 import {
   formatAge,
   formatLeaveHeadline,
+  getFreshnessBadgeInfo,
   getGateBadgeInfo,
   getOccupancyBars,
 } from "../lib/defaults";
@@ -26,6 +27,77 @@ function OccupancyMeter({ occupancy, compact = false }) {
   );
 }
 
+function BusRow({ bus, selected, onSelect }) {
+  const gateBadge = getGateBadgeInfo(bus);
+  const freshBadge = getFreshnessBadgeInfo(bus);
+  const leaveClass = bus.isStale
+    ? "stale"
+    : bus.boardingCheck?.stopsAtYou === "no"
+      ? "skip"
+      : bus.leaveInMins <= 2 && bus.leaveInMins >= -1
+        ? "now"
+        : bus.leaveInMins < -1
+          ? "tight"
+          : "";
+  const leaveText = bus.isStale
+    ? "Old GPS"
+    : bus.boardingCheck?.stopsAtYou === "no"
+      ? "Passing by"
+      : bus.etaMins === 0
+        ? "Arriving now"
+        : bus.leaveInMins > 0
+          ? `Leave in ${bus.leaveInMins}m`
+          : bus.leaveInMins >= -1
+            ? "Leave now"
+            : "Too tight";
+
+  return (
+    <button
+      type="button"
+      className={`bus-card ${bus.isStale ? "stale" : ""} ${
+        bus.boardingCheck?.stopsAtYou === "no" ? "nonstop-card" : ""
+      } ${selected ? "selected" : ""}`}
+      onClick={() => onSelect(bus)}
+    >
+      <div className="bus-card-top">
+        <div className="bus-card-title">
+          <div className="bus-plate-row">
+            <span className="bus-plate">{bus.plate}</span>
+            <span className="bus-type-text">{bus.serviceLabel}</span>
+          </div>
+          <div className="bus-card-badges">
+            <span className={`badge ${gateBadge.cls}`}>{gateBadge.label}</span>
+            <span className={`badge ${freshBadge.cls}`} title="APSRTC normally reports GPS every 1.5–3 min">
+              {freshBadge.label}
+            </span>
+          </div>
+          {bus.boardingCheck?.destLabel && (
+            <div className="bus-dest-line">{bus.boardingCheck.destLabel}</div>
+          )}
+        </div>
+        <div className="bus-eta-box">
+          <div className="bus-eta-main">
+            {bus.etaMins === 0 ? "NOW" : `${bus.etaMins}m`}
+          </div>
+          <div className={`bus-eta-sub ${leaveClass}`}>{leaveText}</div>
+        </div>
+      </div>
+
+      <div className="bus-card-bottom">
+        <span className="bus-location">
+          <Navigation size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+          {bus.nearestStop ? `${bus.nearestStop.name} · ${bus.distanceKm} km` : `${bus.distanceKm} km`}
+        </span>
+        <OccupancyMeter occupancy={bus.occupancy} compact />
+        <span className="mono" style={{ fontSize: 11 }}>
+          <Clock size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} />
+          {bus.effectiveSpeedKmh} km/h
+        </span>
+      </div>
+    </button>
+  );
+}
+
 export default function BusCardList({
   data,
   buses,
@@ -40,12 +112,40 @@ export default function BusCardList({
   error,
 }) {
   const [showPassed, setShowPassed] = useState(false);
+  const [showOldSignal, setShowOldSignal] = useState(false);
 
   const walkMins = data?.walkMins ?? 5;
-  const heroBus = buses.find((b) => !b.isStale && b.stopsAtGate !== false) || buses.find((b) => !b.isStale) || buses[0] || null;
+  const activeBuses = buses.filter((b) => !b.isStale);
+  const oldSignalBuses = buses.filter((b) => b.isStale);
+
+  // Pick the next genuinely catchable bus for the hero card (Stops here -> May stop -> Check board -> any active)
+  const heroBus =
+    activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "yes" && b.approachState !== "TIGHT") ||
+    activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "yes") ||
+    activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "maybe" && b.approachState !== "TIGHT") ||
+    activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "maybe") ||
+    activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "unknown") ||
+    activeBuses[0] ||
+    oldSignalBuses[0] ||
+    null;
+
   const heroHeadline = formatLeaveHeadline(heroBus, walkMins);
+  const heroFresh = heroBus ? getFreshnessBadgeInfo(heroBus) : null;
   const passedBuses = data?.passedBuses || [];
   const isMorning = data?.mode !== "evening";
+
+  // Explain calmly if any non-stop or old-GPS buses sit closer than the recommended bus
+  const closerNonStops = heroBus
+    ? activeBuses.filter(
+        (b) =>
+          b.id !== heroBus.id &&
+          b.boardingCheck?.stopsAtYou === "no" &&
+          b.etaMins <= heroBus.etaMins
+      )
+    : [];
+  const stopsHereCount = activeBuses.filter((b) => b.boardingCheck?.stopsAtYou === "yes").length;
+  const mayStopCount = activeBuses.filter((b) => b.boardingCheck?.stopsAtYou === "maybe").length;
+  const nonStopCount = activeBuses.filter((b) => b.boardingCheck?.stopsAtYou === "no").length;
 
   return (
     <aside className="panel" aria-label="Approaching buses">
@@ -71,11 +171,11 @@ export default function BusCardList({
           <div className="route-context-meta">
             <span>{walkMins} min walk</span>
             <span>·</span>
-            <span>{data?.summary?.approachingLiveCount ?? 0} live</span>
-            {data?.summary?.staleCount > 0 && (
+            <span>{activeBuses.length} active</span>
+            {oldSignalBuses.length > 0 && (
               <>
                 <span>·</span>
-                <span style={{ color: "var(--warn)" }}>{data.summary.staleCount} stale</span>
+                <span style={{ color: "var(--warn)" }}>{oldSignalBuses.length} old GPS</span>
               </>
             )}
           </div>
@@ -110,7 +210,7 @@ export default function BusCardList({
             Scanning ADB Road
           </h2>
           <p className="metric-sub" style={{ marginTop: 8 }}>
-            Filtering statewide buses to Rajahmundry – Surampalem – Kakinada.
+            Checking which buses actually stop at {isMorning ? "Hi-Tech BS" : "Pragati Gate"}.
           </p>
         </div>
       ) : heroBus ? (
@@ -129,7 +229,11 @@ export default function BusCardList({
         >
           <div className="hero-top">
             <span className="hero-eyebrow">
-              {isMorning ? "Next Morning Bus" : "Next Evening Bus"}
+              {heroBus.boardingCheck?.stopsAtYou === "no"
+                ? "Only Non-Stop Nearby"
+                : isMorning
+                  ? "Best Next Morning Bus"
+                  : "Best Next Evening Bus"}
             </span>
             <span className="dir-badge">
               {isMorning ? "Eastbound" : "Westbound"}
@@ -152,10 +256,24 @@ export default function BusCardList({
             <span>{heroBus.serviceLabel}</span>
             <span>·</span>
             <span className="hero-plate">{heroBus.plate}</span>
+          </div>
+
+          <div className="reality-strip">
             <span className={`badge ${getGateBadgeInfo(heroBus).cls}`}>
               {getGateBadgeInfo(heroBus).label}
             </span>
+            {heroBus.boardingCheck?.destLabel && (
+              <span className="badge badge-dest">{heroBus.boardingCheck.destLabel}</span>
+            )}
           </div>
+
+          {closerNonStops.length > 0 && (
+            <div className="reality-note">
+              Skipping closer: {closerNonStops.length} non-stop{" "}
+              {closerNonStops.length === 1 ? "bus" : "buses"} ({closerNonStops[0].serviceLabel},{" "}
+              {closerNonStops[0].etaMins}m away) — likely won&apos;t stop here.
+            </div>
+          )}
 
           <div className="hero-metrics">
             <div>
@@ -177,10 +295,14 @@ export default function BusCardList({
           </div>
 
           <div className="hero-footer">
-            <span className="status-inline">
-              <span className={`status-dot ${heroBus.isStale ? "stale" : ""}`} aria-hidden="true" />
+            <span className="status-inline" title="APSRTC normally reports GPS every 1.5–3 min">
+              <span className={`status-dot ${heroFresh.tier}`} aria-hidden="true" />
               <span>
-                GPS {formatAge(heroBus.ageSeconds)} · {heroBus.isStale ? "Stale (>2m)" : "Live"}
+                {heroFresh.tier === "stale"
+                  ? `Last GPS ping ${formatAge(heroBus.ageSeconds)}`
+                  : heroFresh.tier === "delayed"
+                    ? `Updated ${formatAge(heroBus.ageSeconds)} (slight lag)`
+                    : `GPS ${formatAge(heroBus.ageSeconds)} · Live`}
               </span>
             </span>
             <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
@@ -194,22 +316,33 @@ export default function BusCardList({
             {isMorning ? "Eastbound · Morning Leg" : "Westbound · Evening Leg"}
           </div>
           <h2 className="hero-countdown" style={{ fontSize: 23, marginTop: 8 }}>
-            No buses approaching
+            No buses coming right now
           </h2>
           <p className="metric-sub" style={{ marginTop: 8, lineHeight: 1.5 }}>
-            No active {isMorning ? "eastbound" : "westbound"} buses match your current filters before{" "}
-            {data?.boardingStop?.shortName || "your stop"}. Try enabling Non-Stop or Stale buses, or check the opposite mode.
+            No active {isMorning ? "eastbound" : "westbound"} buses match this filter before{" "}
+            {data?.boardingStop?.shortName || "your stop"}. Switch to &ldquo;All coming&rdquo; to see everything on ADB Road.
           </p>
+        </div>
+      )}
+
+      {/* Quick Reality Summary Strip */}
+      {data && activeBuses.length > 0 && filter === "all" && (
+        <div className="reality-summary" aria-label="Breakdown of approaching buses">
+          <span><strong>{stopsHereCount}</strong> stop here</span>
+          <span>·</span>
+          <span><strong>{mayStopCount}</strong> may stop</span>
+          <span>·</span>
+          <span><strong>{nonStopCount}</strong> non-stop</span>
         </div>
       )}
 
       {/* Quick Filter Chips */}
       <div className="filter-row" role="tablist" aria-label="Filter buses by type">
         {[
-          { id: "all", label: "All buses" },
-          { id: "gate", label: "Stops at gate" },
-          { id: "express", label: "Express" },
-          { id: "liveOnly", label: "Live only" },
+          { id: "all", label: "All coming" },
+          { id: "gate", label: "Stops here" },
+          { id: "express", label: "May stop" },
+          { id: "nonstop", label: "Non-stop" },
         ].map((chip) => (
           <button
             key={chip.id}
@@ -225,86 +358,61 @@ export default function BusCardList({
         ))}
       </div>
 
-      {/* Approaching List */}
+      {/* Active Approaching List (strictly sorted by ETA so user sees real road order) */}
       <div className="section-head">
-        <span>Approaching ({buses.length})</span>
+        <span>Coming on ADB Rd ({activeBuses.length})</span>
         <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0 }}>
-          {data?.summary?.corridorActiveCount ?? 0} on ADB Rd
+          in arrival order
         </span>
       </div>
 
-      {buses.length > 0 ? (
+      {activeBuses.length > 0 ? (
         <div className="bus-list">
-          {buses.map((bus) => {
-            const gateBadge = getGateBadgeInfo(bus);
-            const leaveClass = bus.isStale
-              ? "stale"
-              : bus.leaveInMins <= 2 && bus.leaveInMins >= -1
-                ? "now"
-                : bus.leaveInMins < -1
-                  ? "tight"
-                  : "";
-            const leaveText = bus.isStale
-              ? "Stale GPS"
-              : bus.etaMins === 0
-                ? "Arriving now"
-                : bus.leaveInMins > 0
-                  ? `Leave in ${bus.leaveInMins}m`
-                  : bus.leaveInMins >= -1
-                    ? "Leave now"
-                    : "Too tight";
-
-            return (
-              <button
-                key={bus.id}
-                type="button"
-                className={`bus-card ${bus.isStale ? "stale" : ""} ${
-                  selectedBusId === bus.id ? "selected" : ""
-                }`}
-                onClick={() => onSelectBus(bus)}
-              >
-                <div className="bus-card-top">
-                  <div className="bus-card-title">
-                    <div className="bus-plate-row">
-                      <span className="bus-plate">{bus.plate}</span>
-                      <span className="bus-type-text">{bus.serviceLabel}</span>
-                    </div>
-                    <div className="bus-card-badges">
-                      <span className={`badge ${gateBadge.cls}`}>{gateBadge.label}</span>
-                      {bus.isStale ? (
-                        <span className="badge badge-stale">Stale · {formatAge(bus.ageSeconds)}</span>
-                      ) : (
-                        <span className="badge badge-live">{formatAge(bus.ageSeconds)}</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="bus-eta-box">
-                    <div className="bus-eta-main">
-                      {bus.etaMins === 0 ? "NOW" : `${bus.etaMins}m`}
-                    </div>
-                    <div className={`bus-eta-sub ${leaveClass}`}>{leaveText}</div>
-                  </div>
-                </div>
-
-                <div className="bus-card-bottom">
-                  <span className="bus-location">
-                    <Navigation size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-                    {bus.nearestStop ? `${bus.nearestStop.name} · ${bus.distanceKm} km` : `${bus.distanceKm} km`}
-                  </span>
-                  <OccupancyMeter occupancy={bus.occupancy} compact />
-                  <span className="mono" style={{ fontSize: 11 }}>
-                    <Clock size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} />
-                    {bus.effectiveSpeedKmh} km/h
-                  </span>
-                </div>
-              </button>
-            );
-          })}
+          {activeBuses.map((bus) => (
+            <BusRow
+              key={bus.id}
+              bus={bus}
+              selected={selectedBusId === bus.id}
+              onSelect={onSelectBus}
+            />
+          ))}
         </div>
       ) : (
         <div className="empty-state">
-          <strong>No matching buses right now</strong>
-          We scan all ~6,000+ statewide APSRTC vehicles every 15 seconds and filter down to ADB Road.
+          <strong>No active matching buses</strong>
+          We scan all ~6,000+ statewide APSRTC buses every 15s. Try &ldquo;All coming&rdquo; or check the older GPS pings below.
+        </div>
+      )}
+
+      {/* Collapsible Old GPS Signal (>6 min) so genuinely frozen pins never confuse the active queue */}
+      {oldSignalBuses.length > 0 && (
+        <div>
+          <button
+            type="button"
+            className="passed-toggle"
+            onClick={() => setShowOldSignal((v) => !v)}
+            aria-expanded={showOldSignal}
+          >
+            <span>No recent GPS (&gt;6m) · {oldSignalBuses.length}</span>
+            {showOldSignal ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          </button>
+          {showOldSignal && (
+            <>
+              <div className="stale-section-note">
+                These buses haven&apos;t sent a GPS ping in over 6 minutes — they may already have passed or ended their trip.
+              </div>
+              <div className="bus-list" style={{ marginTop: 6 }}>
+                {oldSignalBuses.map((bus) => (
+                  <BusRow
+                    key={bus.id}
+                    bus={bus}
+                    selected={selectedBusId === bus.id}
+                    onSelect={onSelectBus}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -358,12 +466,11 @@ export default function BusCardList({
           <a href="https://maps.reclaim.city/apsrtc" target="_blank" rel="noreferrer">
             reclaim.city
           </a>{" "}
-          (ODbL 1.0) · {data?.summary?.statewideCount?.toLocaleString() || "—"} statewide buses
-          monitored.
+          (ODbL 1.0) · APSRTC updates GPS every ~1.5–3 min.
         </div>
         <div>
           <Users size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-          Occupancy comes directly from conductor ticket machines when available.
+          Seat occupancy comes from conductor ticket machines when reported.
         </div>
       </footer>
     </aside>

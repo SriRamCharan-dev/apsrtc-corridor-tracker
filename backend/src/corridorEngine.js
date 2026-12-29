@@ -6,7 +6,10 @@ import {
   projectOntoCorridor,
 } from "./geo.js";
 
-export const STALE_THRESHOLD_SECONDS = 120;
+// APSRTC normally pushes GPS fixes in batches every ~90–160s.
+// 180s keeps normal buses "live", 181–360s marks them "delayed", and >360s is genuinely stale/lost signal.
+export const DELAYED_THRESHOLD_SECONDS = 180;
+export const STALE_THRESHOLD_SECONDS = 360;
 export const FALLBACK_SPEED_KMH = 35;
 const MIN_MOVING_SPEED_KMH = 12;
 const MAX_PLAUSIBLE_SPEED_KMH = 80;
@@ -39,6 +42,97 @@ export function getSmartDefaultMode(now = new Date()) {
     }).format(now)
   );
   return istHour < 12 ? "morning" : "evening";
+}
+
+function getFreshness(ageSeconds) {
+  if (ageSeconds > STALE_THRESHOLD_SECONDS) return "stale";
+  if (ageSeconds > DELAYED_THRESHOLD_SECONDS) return "delayed";
+  return "live";
+}
+
+/**
+ * Plain-language boarding & destination check for the user's chosen stop.
+ */
+function buildBoardingCheck(bus, boardingStop, destinationStop) {
+  const stopSeq = Array.isArray(bus.stopSequence) ? bus.stopSequence : [];
+  const lowerSeq = stopSeq.map((s) => s.toLowerCase());
+  const boardName = (boardingStop?.shortName || boardingStop?.name || "").toLowerCase();
+  const destName = (destinationStop?.shortName || destinationStop?.name || "").toLowerCase();
+
+  const stopInList =
+    boardName.length >= 4 && lowerSeq.some((s) => s.includes(boardName.slice(0, 6)));
+
+  let stopsAtYou = "unknown";
+  let boardingLabel = "Check board";
+  let boardingDetail = "No route ID attached — check the front board when it arrives.";
+
+  if (!bus.tripMatched) {
+    stopsAtYou = "unknown";
+    boardingLabel = "Check board";
+    boardingDetail = "Live GPS bus on ADB Road, but APSRTC didn't attach a route/trip ID yet.";
+  } else if (bus.stopsAtGate === true || stopInList) {
+    stopsAtYou = "yes";
+    boardingLabel = "Stops here";
+    boardingDetail = `${bus.serviceLabel} normally stops at ${boardingStop?.shortName || "your stop"}.`;
+  } else if (bus.serviceCategory === "nonstop" || bus.stopsAtGate === false) {
+    stopsAtYou = "no";
+    boardingLabel = "Likely skips";
+    boardingDetail = `${bus.serviceLabel} is a non-stop/luxury service and usually skips college gates.`;
+  } else {
+    stopsAtYou = "maybe";
+    boardingLabel = "May stop";
+    boardingDetail = `${bus.serviceLabel} stops at major towns and may stop on request — wave early.`;
+  }
+
+  let destStatus = "check";
+  let destLabel = bus.headsign ? `→ ${bus.headsign}` : "Check board";
+  let destDetail = "";
+
+  if (!bus.tripMatched) {
+    destStatus = "check";
+    destLabel = bus.direction === "westbound" ? "Toward RJY · Check board" : "Toward KKD · Check board";
+    destDetail = "Destination isn't confirmed until you read the front board.";
+  } else if (destName.includes("hi-tech") || destinationStop?.id === "13121") {
+    const hitsHiTech = lowerSeq.some((s) => s.includes("hi-tech"));
+    const hitsRjy = lowerSeq.some((s) => s.includes("rjy") || s.includes("rajama"));
+    if (hitsHiTech) {
+      destStatus = "exact";
+      destLabel = "Stops at Hi-Tech BS";
+      destDetail = "Scheduled directly to Rjy Hi-Tech Bus Stand.";
+    } else if (hitsRjy || (bus.headsign || "").toLowerCase().includes("raj")) {
+      destStatus = "nearby";
+      destLabel = "Ends at RJY Complex";
+      destDetail = "Reaches Rajahmundry RTC Complex (~1.6 km from Hi-Tech BS).";
+    } else {
+      destStatus = "check";
+      destLabel = `→ ${bus.headsign || "Check board"}`;
+      destDetail = "Confirm Hi-Tech BS with the conductor before boarding.";
+    }
+  } else if (
+    destName.length >= 4 &&
+    lowerSeq.some((s) => s.includes(destName.slice(0, 6)))
+  ) {
+    destStatus = "exact";
+    destLabel = `Stops at ${destinationStop.shortName}`;
+    destDetail = `Scheduled stop list includes ${destinationStop.shortName}.`;
+  } else if (bus.stopsAtGate === true) {
+    destStatus = "nearby";
+    destLabel = `→ ${bus.headsign || destinationStop?.shortName || "Corridor"}`;
+    destDetail = `Local service heading along ADB Road toward ${bus.headsign || "your side"}.`;
+  } else {
+    destStatus = "check";
+    destLabel = `→ ${bus.headsign || "Check board"}`;
+    destDetail = "Check whether it stops where you want to get off.";
+  }
+
+  return {
+    stopsAtYou,
+    boardingLabel,
+    boardingDetail,
+    destStatus,
+    destLabel,
+    destDetail,
+  };
 }
 
 function getOccupancyInfo(rawStatus) {
@@ -294,7 +388,8 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
 
     const { effectiveSpeedKmh, speedSource } = computeEffectiveSpeed(item.rawSpeedKmh, hist);
     const ageSeconds = Math.max(0, Math.round(nowSec - item.ts));
-    const isStale = ageSeconds > STALE_THRESHOLD_SECONDS;
+    const freshness = getFreshness(ageSeconds);
+    const isStale = freshness === "stale";
 
     let routeName = "ADB Road Corridor (Live GPS)";
     let routeShort = "";
@@ -360,6 +455,7 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       occupancy: getOccupancyInfo(item.occupancyRaw),
       gpsTimestamp: item.ts,
       ageSeconds,
+      freshness,
       isStale,
     });
   }
@@ -380,6 +476,7 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       corridorActiveCount: buses.length,
       eastboundCount: buses.filter((b) => b.direction === "eastbound").length,
       westboundCount: buses.filter((b) => b.direction === "westbound").length,
+      delayedCount: buses.filter((b) => b.freshness === "delayed").length,
       staleCount: buses.filter((b) => b.isStale).length,
       liveCount: buses.filter((b) => !b.isStale).length,
     },
@@ -459,7 +556,8 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
   for (const bus of cachedSnapshot.buses) {
     // Recompute live ageSeconds right at response time so countdown ticks smoothly
     const ageSeconds = Math.max(0, Math.round(nowSec - bus.gpsTimestamp));
-    const isStale = ageSeconds > STALE_THRESHOLD_SECONDS;
+    const freshness = getFreshness(ageSeconds);
+    const isStale = freshness === "stale";
 
     if (!includeStale && isStale) continue;
     if (!includeNonStop && bus.serviceCategory === "nonstop") continue;
@@ -477,6 +575,7 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
 
     const nearestStop = findNearestStop(bus.corridorKm, index.stops);
     const speedKmh = bus.effectiveSpeedKmh || FALLBACK_SPEED_KMH;
+    const boardingCheck = buildBoardingCheck(bus, boardingStop, destinationStop);
 
     // If bus already passed by > PASSED_GRACE_KM
     if (signedKm < -PASSED_GRACE_KM) {
@@ -485,8 +584,10 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
         passed.push({
           ...bus,
           ageSeconds,
+          freshness,
           isStale,
           nearestStop,
+          boardingCheck,
           distanceKm: passedByKm,
           etaMins: null,
           leaveInMins: null,
@@ -515,8 +616,10 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     approaching.push({
       ...bus,
       ageSeconds,
+      freshness,
       isStale,
       nearestStop,
+      boardingCheck,
       distanceKm: remainingKm,
       etaMins,
       leaveInMins,
@@ -524,17 +627,22 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     });
   }
 
-  // Sort: live before stale, then closest ETA first
+  // Sort: active (live/delayed) strictly by ETA so user sees real arrival order; old-signal (>6m) at the bottom
   approaching.sort((a, b) => {
     if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
     return a.etaMins - b.etaMins || a.distanceKm - b.distanceKm;
   });
   passed.sort((a, b) => a.distanceKm - b.distanceKm);
 
+  const activeApproaching = approaching.filter((b) => !b.isStale);
   const nextRecommended =
-    approaching.find((b) => !b.isStale && b.serviceCategory !== "nonstop" && b.approachState !== "TIGHT") ||
-    approaching.find((b) => !b.isStale && b.stopsAtGate !== false) ||
-    approaching.find((b) => !b.isStale) ||
+    activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "yes" && b.approachState !== "TIGHT") ||
+    activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "yes") ||
+    activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "maybe" && b.approachState !== "TIGHT") ||
+    activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "maybe") ||
+    activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "unknown") ||
+    activeApproaching[0] ||
+    approaching[0] ||
     null;
 
   return {
@@ -546,6 +654,7 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       ? Math.max(0, Math.round(nowSec - cachedSnapshot.fetchedAt / 1000))
       : null,
     upstream: cachedSnapshot.upstreamStatus,
+    delayedThresholdSeconds: DELAYED_THRESHOLD_SECONDS,
     staleThresholdSeconds: STALE_THRESHOLD_SECONDS,
     fallbackSpeedKmh: FALLBACK_SPEED_KMH,
     boardingStop,
@@ -561,7 +670,11 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     summary: {
       ...cachedSnapshot.stats,
       approachingCount: approaching.length,
-      approachingLiveCount: approaching.filter((b) => !b.isStale).length,
+      approachingLiveCount: activeApproaching.length,
+      approachingDelayedCount: activeApproaching.filter((b) => b.freshness === "delayed").length,
+      approachingStaleCount: approaching.filter((b) => b.isStale).length,
+      approachingStopsHereCount: activeApproaching.filter((b) => b.boardingCheck.stopsAtYou === "yes").length,
+      approachingNonStopCount: activeApproaching.filter((b) => b.boardingCheck.stopsAtYou === "no").length,
       passedCount: passed.length,
       oppositeCount,
       nextBusEtaMins: nextRecommended ? nextRecommended.etaMins : null,

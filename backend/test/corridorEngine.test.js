@@ -37,13 +37,13 @@ test("ingestCorridorVehicles filters off-corridor buses, deduplicates plates, an
         vehicle: { label: "AP05Z1111", licensePlate: "AP05Z1111" },
       },
     },
-    // Westbound stale bus near Peddapuram (>120s old)
+    // Westbound old-signal bus near Peddapuram (>360s old)
     {
       id: "e2",
       vehicle: {
         trip: { tripId },
         position: { latitude: 17.0753, longitude: 82.14341, bearing: 272, speed: 0 },
-        timestamp: String(nowSec - 185),
+        timestamp: String(nowSec - 420),
         vehicle: { label: "AP05Z2222", licensePlate: "AP05Z2222" },
         occupancyStatus: "STANDING_ROOM_ONLY",
       },
@@ -74,10 +74,11 @@ test("ingestCorridorVehicles filters off-corridor buses, deduplicates plates, an
 
   const westBus = snap.buses.find((b) => b.plate === "AP05Z2222");
   assert.equal(westBus.direction, "westbound");
+  assert.equal(westBus.freshness, "stale");
   assert.equal(westBus.isStale, true);
   assert.equal(westBus.effectiveSpeedKmh, 35, "Expected 35 km/h fallback when speed=0");
 
-  // Evening mode from Surampalem Gate should show westBus as stale approaching
+  // Evening mode from Pragati Gate should show westBus as stale approaching with boardingCheck
   const eveningResp = buildCorridorResponse(
     { ...snap, fetchedAt: nowSec * 1000, upstreamStatus: null, lastError: null },
     index,
@@ -87,6 +88,8 @@ test("ingestCorridorVehicles filters off-corridor buses, deduplicates plates, an
   assert.equal(eveningResp.buses.length, 1);
   assert.equal(eveningResp.buses[0].plate, "AP05Z2222");
   assert.equal(eveningResp.buses[0].approachState, "STALE");
+  assert.equal(eveningResp.buses[0].boardingCheck.stopsAtYou, "yes");
+  assert.ok(eveningResp.buses[0].boardingCheck.destLabel);
   assert.ok(
     eveningResp.buses[0].distanceKm > 10 && eveningResp.buses[0].distanceKm < 12.5,
     `Expected ~11.2 km from Pragati Gate to Peddapuram, got ${eveningResp.buses[0].distanceKm}`

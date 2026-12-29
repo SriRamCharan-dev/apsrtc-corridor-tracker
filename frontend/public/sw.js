@@ -1,4 +1,4 @@
-const CACHE_NAME = "adb-bus-live-v6";
+const CACHE_NAME = "adb-bus-live-v7";
 const APP_SHELL = ["/", "/index.html", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

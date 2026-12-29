@@ -141,8 +141,8 @@ export default function SettingsModal({
 
             <label className="toggle-row">
               <div>
-                <span>Show stale GPS buses (&gt;120s)</span>
-                <small>Shown dimmed with amber warning so you never sprint for a frozen pin</small>
+                <span>Include older GPS pings (&gt;6 min)</span>
+                <small>Grouped in a collapsed section below live buses so they never hide what&apos;s really coming</small>
               </div>
               <input
                 type="checkbox"

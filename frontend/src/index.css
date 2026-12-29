@@ -773,8 +773,84 @@ select {
   background: var(--live);
 }
 
-.status-dot.stale {
+.status-dot.delayed {
   background: var(--warn-accent);
+}
+
+.status-dot.stale {
+  background: #b45309;
+}
+
+.badge-delayed {
+  background: var(--slate-pill);
+  color: var(--text-secondary);
+}
+
+.badge-dest {
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.reality-strip {
+  margin-top: 9px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reality-note {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.reality-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+
+.reality-summary strong {
+  color: var(--text-primary);
+}
+
+.notice-banner.reality-box {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--text-primary);
+}
+
+.bus-card.nonstop-card {
+  background: #fafbfd;
+}
+
+.bus-dest-line {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.bus-eta-sub.skip {
+  color: var(--text-muted);
+}
+
+.stale-section-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--warn);
+  padding: 0 2px;
 }
 
 /* Badges & Occupancy Bar */

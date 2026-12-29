@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Header from "./components/Header";
+import CorridorMap from "./components/CorridorMap";
+import BusCardList from "./components/BusCardList";
+import BusDetailDrawer from "./components/BusDetailDrawer";
+import SettingsModal from "./components/SettingsModal";
+import { fetchCorridorLive, fetchCorridorMeta } from "./lib/api";
+import { getIstDefaultMode, loadSettings, saveSettings } from "./lib/defaults";
+
+const POLL_INTERVAL_MS = 15000;
+
+export default function App() {
+  const [settings, setSettings] = useState(() => loadSettings());
+  const [mode, setMode] = useState(() => getIstDefaultMode());
+  const [meta, setMeta] = useState(null);
+  const [data, setData] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [selectedBusId, setSelectedBusId] = useState(null);
+  const [drawerBusId, setDrawerBusId] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pickMode, setPickMode] = useState(null); // null | "morning" | "evening"
+  const [mapExpanded, setMapExpanded] = useState(false);
+
+  const [loading, setLoading] = useState(true);
+  const [isPolling, setIsPolling] = useState(false);
+  const [error, setError] = useState(null);
+  const [isHidden, setIsHidden] = useState(() => document.visibilityState === "hidden");
+  const [lastFetchedMs, setLastFetchedMs] = useState(null);
+  const [tickNowMs, setTickNowMs] = useState(() => Date.now());
+  const abortRef = useRef(null);
+
+  // Persist commuter preferences in localStorage
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  // Load static corridor geometry & preset stops once
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetchCorridorMeta(ctrl.signal)
+      .then((res) => setMeta(res))
+      .catch((err) => {
+        if (err.name !== "AbortError") {
+          console.error("Failed to fetch /api/meta:", err);
+        }
+      });
+    return () => ctrl.abort();
+  }, []);
+
+  // Poll /api/corridor
+  const loadLive = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setIsPolling(true);
+    try {
+      const payload = await fetchCorridorLive({ mode, settings, signal: ctrl.signal });
+      setData(payload);
+      setError(null);
+      setLastFetchedMs(Date.now());
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        setError(err.message || "Network error");
+      }
+    } finally {
+      if (!ctrl.signal.aborted) {
+        setIsPolling(false);
+        setLoading(false);
+      }
+    }
+  }, [mode, settings]);
+
+  // Fetch immediately on mode/settings change
+  useEffect(() => {
+    loadLive();
+    return () => abortRef.current?.abort();
+  }, [loadLive]);
+
+  // Pause 15s polling when phone screen is locked / tab hidden
+  useEffect(() => {
+    const handleVisibility = () => {
+      const hidden = document.visibilityState === "hidden";
+      setIsHidden(hidden);
+      if (!hidden) {
+        loadLive();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [loadLive]);
+
+  useEffect(() => {
+    if (isHidden) return;
+    const id = setInterval(loadLive, POLL_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [isHidden, loadLive]);
+
+  // Lightweight 1s clock tick so "Updated Xs ago" stays fresh
+  useEffect(() => {
+    if (isHidden) return;
+    const id = setInterval(() => setTickNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [isHidden]);
+
+  const elapsedSinceFetch = lastFetchedMs ? Math.max(0, Math.round((tickNowMs - lastFetchedMs) / 1000)) : 0;
+
+  // Apply live per-second age progression & user filter chip
+  const staleLimit = data?.staleThresholdSeconds || 120;
+  const filteredBuses = useMemo(() => {
+    const raw = data?.buses || [];
+    const hydrated = raw.map((b) => {
+      const ageSeconds = b.ageSeconds + elapsedSinceFetch;
+      return {
+        ...b,
+        ageSeconds,
+        isStale: b.isStale || ageSeconds > staleLimit,
+      };
+    });
+
+    return hydrated.filter((b) => {
+      if (filter === "gate") return b.stopsAtGate === true;
+      if (filter === "express") return b.serviceCategory === "express";
+      if (filter === "liveOnly") return !b.isStale;
+      return true;
+    });
+  }, [data?.buses, filter, elapsedSinceFetch, staleLimit]);
+
+  const allDisplayBuses = useMemo(() => {
+    const passed = (data?.passedBuses || []).map((b) => ({
+      ...b,
+      ageSeconds: b.ageSeconds + elapsedSinceFetch,
+    }));
+    return [...filteredBuses, ...passed];
+  }, [filteredBuses, data?.passedBuses, elapsedSinceFetch]);
+
+  const drawerBus = useMemo(() => {
+    if (!drawerBusId) return null;
+    return allDisplayBuses.find((b) => b.id === drawerBusId) || null;
+  }, [drawerBusId, allDisplayBuses]);
+
+  const handleSelectBus = useCallback((bus) => {
+    setSelectedBusId(bus.id);
+    setDrawerBusId(bus.id);
+  }, []);
+
+  const handleModeChange = (nextMode) => {
+    setMode(nextMode);
+    setSelectedBusId(null);
+    setDrawerBusId(null);
+  };
+
+  const handlePickLocation = ({ lat, lng }) => {
+    if (pickMode === "morning") {
+      setSettings((s) => ({
+        ...s,
+        morningStopId: "custom",
+        morningCustomLat: lat,
+        morningCustomLng: lng,
+        morningCustomName: "My Morning Pin",
+      }));
+    } else if (pickMode === "evening") {
+      setSettings((s) => ({
+        ...s,
+        eveningStopId: "custom",
+        eveningCustomLat: lat,
+        eveningCustomLng: lng,
+        eveningCustomName: "My Evening Pin",
+      }));
+    }
+    setPickMode(null);
+  };
+
+  return (
+    <div className="app-shell">
+      <Header
+        mode={mode}
+        onModeChange={handleModeChange}
+        lastUpdatedAgo={lastFetchedMs ? elapsedSinceFetch : null}
+        isPolling={isPolling}
+        isPaused={isHidden}
+        hasError={Boolean(error)}
+        onManualRefresh={loadLive}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <main className="workspace">
+        <CorridorMap
+          meta={meta}
+          data={data}
+          buses={filteredBuses}
+          selectedBusId={selectedBusId}
+          onSelectBus={handleSelectBus}
+          pickMode={pickMode}
+          onPickLocation={handlePickLocation}
+          onCancelPick={() => setPickMode(null)}
+          mapExpanded={mapExpanded}
+          onToggleExpand={() => setMapExpanded((v) => !v)}
+        />
+
+        <BusCardList
+          data={data}
+          buses={filteredBuses}
+          filter={filter}
+          onFilterChange={setFilter}
+          selectedBusId={selectedBusId}
+          onSelectBus={handleSelectBus}
+          onOpenSettings={() => setSettingsOpen(true)}
+          loading={loading}
+          error={error}
+        />
+      </main>
+
+      <BusDetailDrawer
+        bus={drawerBus}
+        boardingStop={data?.boardingStop}
+        onClose={() => setDrawerBusId(null)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        stops={meta?.stops}
+        settings={settings}
+        onChange={setSettings}
+        onStartPickOnMap={(leg) => {
+          setMode(leg);
+          setPickMode(leg);
+          setMapExpanded(true);
+        }}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </div>
+  );
+}

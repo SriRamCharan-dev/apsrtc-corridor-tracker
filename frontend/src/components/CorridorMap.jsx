@@ -10,7 +10,9 @@ const CORRIDOR_BOUNDS = [
   [82.255, 17.115],
 ];
 
-function buildInlineMapStyle() {
+const OPENFREEMAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+
+function buildFallbackRasterStyle() {
   return {
     version: 8,
     sources: {
@@ -20,10 +22,6 @@ function buildInlineMapStyle() {
         tileSize: 256,
         attribution:
           '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>',
-      },
-      "adb-corridor": {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: [] },
       },
     },
     layers: [
@@ -44,6 +42,22 @@ function buildInlineMapStyle() {
           "raster-contrast": -0.04,
         },
       },
+    ],
+  };
+}
+
+/** Add the ADB Road GeoJSON source & blue line casing beneath vector text labels. */
+function ensureCorridorLayers(map) {
+  if (!map.getStyle()?.layers) return null;
+  if (!map.getSource("adb-corridor")) {
+    map.addSource("adb-corridor", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+  }
+  const beforeSymbolId = map.getStyle().layers.find((l) => l.type === "symbol")?.id;
+  if (!map.getLayer("adb-corridor-casing")) {
+    map.addLayer(
       {
         id: "adb-corridor-casing",
         type: "line",
@@ -51,10 +65,15 @@ function buildInlineMapStyle() {
         layout: { "line-join": "round", "line-cap": "round" },
         paint: {
           "line-color": "#ffffff",
-          "line-width": 8,
+          "line-width": ["interpolate", ["linear"], ["zoom"], 9, 6.5, 13, 9, 16, 11],
           "line-opacity": 0.96,
         },
       },
+      beforeSymbolId
+    );
+  }
+  if (!map.getLayer("adb-corridor-line")) {
+    map.addLayer(
       {
         id: "adb-corridor-line",
         type: "line",
@@ -62,12 +81,14 @@ function buildInlineMapStyle() {
         layout: { "line-join": "round", "line-cap": "round" },
         paint: {
           "line-color": "#0B63CE",
-          "line-width": 4.5,
+          "line-width": ["interpolate", ["linear"], ["zoom"], 9, 3.8, 13, 5.2, 16, 6.5],
           "line-opacity": 0.95,
         },
       },
-    ],
-  };
+      beforeSymbolId
+    );
+  }
+  return map.getSource("adb-corridor");
 }
 
 function buildCorridorGeoJson(meta) {
@@ -265,34 +286,43 @@ export default function CorridorMap({
     }
   }, [pickMode, onPickLocation]);
 
-  // Initialize MapLibre GL JS once with inline style (no external style.json bottleneck)
+  // Initialize MapLibre GL JS once with crisp OpenFreeMap Liberty vector tiles (OSM fallback on style failure)
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    let usedFallback = false;
     const fitPad = window.innerWidth < 640 ? 26 : 44;
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: buildInlineMapStyle(),
+      style: OPENFREEMAP_STYLE_URL,
       bounds: CORRIDOR_BOUNDS,
       fitBoundsOptions: { padding: fitPad },
       attributionControl: { compact: true },
       preserveDrawingBuffer: true,
       canvasContextAttributes: { preserveDrawingBuffer: true },
-      maxZoom: 16,
+      maxZoom: 18,
       minZoom: 8,
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
-    map.on("load", () => {
-      if (metaRef.current?.corridorLine?.length) {
-        map.getSource("adb-corridor")?.setData(buildCorridorGeoJson(metaRef.current));
+    const syncCorridorOnStyle = () => {
+      const src = ensureCorridorLayers(map);
+      if (src && metaRef.current?.corridorLine?.length) {
+        src.setData(buildCorridorGeoJson(metaRef.current));
       }
-    });
+    };
+
+    map.on("style.load", syncCorridorOnStyle);
+    map.on("load", syncCorridorOnStyle);
 
     map.on("error", (ev) => {
-      if (ev?.error?.message) {
-        console.warn("[maplibre]", ev.error.message);
+      const msg = ev?.error?.message || "";
+      if (msg) console.warn("[maplibre]", msg);
+      // If OpenFreeMap style.json cannot load at all, fall back once to OSM raster tiles
+      if (!usedFallback && !map.getStyle()?.layers?.length) {
+        usedFallback = true;
+        map.setStyle(buildFallbackRasterStyle());
       }
     });
 
@@ -335,10 +365,9 @@ export default function CorridorMap({
     if (!map || !meta?.corridorLine?.length) return;
 
     const drawCorridor = () => {
-      const geojson = buildCorridorGeoJson(meta);
-      const src = map.getSource("adb-corridor");
+      const src = ensureCorridorLayers(map);
       if (src) {
-        src.setData(geojson);
+        src.setData(buildCorridorGeoJson(meta));
       }
 
       // Draw static corridor landmark stops
@@ -362,10 +391,10 @@ export default function CorridorMap({
       }
     };
 
-    if (map.isStyleLoaded() && map.getSource("adb-corridor")) {
+    if (map.getStyle()?.layers?.length) {
       drawCorridor();
     } else {
-      map.once("load", drawCorridor);
+      map.once("style.load", drawCorridor);
     }
   }, [meta, data?.boardingStop?.id, data?.destinationStop?.id]);
 

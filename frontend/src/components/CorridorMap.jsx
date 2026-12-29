@@ -114,9 +114,121 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
-function createBusEmoji(direction) {
-  const cls = direction === "eastbound" ? "bus-marker-emoji east" : "bus-marker-emoji";
-  return `<span class="${cls}" aria-hidden="true">🚌</span>`;
+const BUS_PALETTES = {
+  gate: {
+    body: "#0B63CE",
+    side: "#07428B",
+    roofTop: "#3B8EF3",
+    roofMid: "#1B73DC",
+    stripe: "#EAF3FF",
+    glow: "rgba(255, 244, 179, 0.55)",
+  },
+  express: {
+    body: "#0F766E",
+    side: "#084C47",
+    roofTop: "#2DD4BF",
+    roofMid: "#149B8F",
+    stripe: "#E6FFFA",
+    glow: "rgba(255, 244, 179, 0.55)",
+  },
+  nonstop: {
+    body: "#475569",
+    side: "#293548",
+    roofTop: "#94A3B8",
+    roofMid: "#64748B",
+    stripe: "#F1F5F9",
+    glow: "rgba(255, 244, 179, 0.45)",
+  },
+  stale: {
+    body: "#D97706",
+    side: "#92400E",
+    roofTop: "#FBBF24",
+    roofMid: "#F59E0B",
+    stripe: "#FFFBEB",
+    glow: "rgba(253, 230, 138, 0.35)",
+  },
+};
+
+function create3DBusSvg(bus) {
+  const paletteKey = bus.isStale
+    ? "stale"
+    : bus.serviceCategory === "express"
+      ? "express"
+      : bus.serviceCategory === "nonstop"
+        ? "nonstop"
+        : "gate";
+  const p = BUS_PALETTES[paletteKey];
+  const uid = escapeHtml(String(bus.id || "b").replace(/[^a-zA-Z0-9_-]/g, ""));
+  const rotation =
+    typeof bus.bearing === "number" && Number.isFinite(bus.bearing)
+      ? bus.bearing
+      : bus.direction === "westbound"
+        ? 270
+        : 90;
+
+  return `<svg class="bus-3d-svg" viewBox="0 0 40 64" width="30" height="48" style="transform:rotate(${rotation}deg);" aria-hidden="true">
+    <defs>
+      <linearGradient id="body-${uid}" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="${p.side}"/>
+        <stop offset="18%" stop-color="${p.body}"/>
+        <stop offset="50%" stop-color="${p.roofTop}"/>
+        <stop offset="82%" stop-color="${p.body}"/>
+        <stop offset="100%" stop-color="${p.side}"/>
+      </linearGradient>
+      <linearGradient id="roof-${uid}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${p.roofTop}"/>
+        <stop offset="55%" stop-color="${p.roofMid}"/>
+        <stop offset="100%" stop-color="${p.body}"/>
+      </linearGradient>
+      <linearGradient id="glass-${uid}" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#0F172A"/>
+        <stop offset="48%" stop-color="#1E3A5F"/>
+        <stop offset="68%" stop-color="#38BDF8" stop-opacity="0.78"/>
+        <stop offset="100%" stop-color="#0F172A"/>
+      </linearGradient>
+    </defs>
+    <!-- Soft ground shadow offset for 3D elevation -->
+    <rect x="9.5" y="10" width="24" height="49" rx="7.5" fill="rgba(15,23,42,0.28)"/>
+    <!-- Headlight cones -->
+    <path d="M11 8 L6 1 L17 1 L15 8 Z" fill="${p.glow}"/>
+    <path d="M25 8 L23 1 L34 1 L29 8 Z" fill="${p.glow}"/>
+    <!-- Side wing mirrors -->
+    <rect x="3.5" y="13.5" width="4.2" height="2.4" rx="1.2" fill="#1E293B"/>
+    <rect x="32.3" y="13.5" width="4.2" height="2.4" rx="1.2" fill="#1E293B"/>
+    <!-- Wheel arches peeking slightly from chassis -->
+    <rect x="5.8" y="16" width="2.2" height="7" rx="1" fill="#0F172A"/>
+    <rect x="32" y="16" width="2.2" height="7" rx="1" fill="#0F172A"/>
+    <rect x="5.8" y="42" width="2.2" height="8" rx="1" fill="#0F172A"/>
+    <rect x="32" y="42" width="2.2" height="8" rx="1" fill="#0F172A"/>
+    <!-- Outer 3D bus chassis & side walls -->
+    <rect x="7" y="7" width="26" height="50" rx="7" fill="url(#body-${uid})" stroke="rgba(255,255,255,0.92)" stroke-width="1.3"/>
+    <!-- Front bumper bevel -->
+    <rect x="10" y="6.8" width="20" height="2.6" rx="1.3" fill="${p.stripe}" opacity="0.92"/>
+    <!-- Headlights -->
+    <rect x="9.5" y="7.4" width="4.5" height="2.2" rx="1" fill="#FEF08A"/>
+    <rect x="26" y="7.4" width="4.5" height="2.2" rx="1" fill="#FEF08A"/>
+    <!-- Panoramic curved front windshield -->
+    <path d="M9.6 11.4 Q20 8.6 30.4 11.4 L29.2 18.6 Q20 16.9 10.8 18.6 Z" fill="url(#glass-${uid})"/>
+    <!-- Windshield glare streak -->
+    <path d="M12.2 12.2 L16.2 11.4 L14.4 17.5 L11.4 17.8 Z" fill="rgba(255,255,255,0.34)"/>
+    <!-- Elevated 3D roof shell -->
+    <rect x="10.2" y="18.6" width="19.6" height="31.2" rx="4.2" fill="url(#roof-${uid})" stroke="rgba(255,255,255,0.45)" stroke-width="0.9"/>
+    <!-- Center APSRTC roof accent stripe -->
+    <rect x="18.4" y="19.6" width="3.2" height="29.2" rx="1.4" fill="${p.stripe}" opacity="0.48"/>
+    <!-- Roof AC pods with subtle 3D shadow -->
+    <rect x="13.4" y="22.8" width="13.2" height="7.4" rx="2" fill="rgba(15,23,42,0.16)"/>
+    <rect x="13.4" y="22" width="13.2" height="6.8" rx="1.8" fill="#F8FAFC" stroke="rgba(15,23,42,0.14)" stroke-width="0.7"/>
+    <line x1="15.8" y1="24.2" x2="24.2" y2="24.2" stroke="#CBD5E1" stroke-width="1"/>
+    <line x1="15.8" y1="26.5" x2="24.2" y2="26.5" stroke="#CBD5E1" stroke-width="1"/>
+    <!-- Rear escape hatch -->
+    <rect x="15.2" y="34.2" width="9.6" height="5.2" rx="1.5" fill="rgba(255,255,255,0.28)" stroke="rgba(15,23,42,0.18)" stroke-width="0.7"/>
+    <rect x="16.4" y="42.2" width="7.2" height="4.4" rx="1.3" fill="rgba(15,23,42,0.12)"/>
+    <!-- Rear sloped glass -->
+    <path d="M10.8 50.6 Q20 51.8 29.2 50.6 L30.1 54.4 Q20 55.6 9.9 54.4 Z" fill="#0F172A" opacity="0.82"/>
+    <!-- Red rear taillights -->
+    <rect x="10" y="54.8" width="4.4" height="2" rx="0.9" fill="#EF4444"/>
+    <rect x="25.6" y="54.8" width="4.4" height="2" rx="0.9" fill="#EF4444"/>
+  </svg>`;
 }
 
 export default function CorridorMap({
@@ -305,8 +417,8 @@ export default function CorridorMap({
             : `${bus.etaMins}m`
           : "";
 
-      const html = `${etaTag ? `<span class="bus-marker-eta">${etaTag}</span>` : ""}${createBusEmoji(
-        bus.direction
+      const html = `${etaTag ? `<span class="bus-marker-eta">${etaTag}</span>` : ""}${create3DBusSvg(
+        bus
       )}`;
 
       const existing = busMarkersRef.current.get(bus.id);

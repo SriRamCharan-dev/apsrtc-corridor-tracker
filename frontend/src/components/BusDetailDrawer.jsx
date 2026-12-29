@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { formatAge, getFreshnessBadgeInfo, getGateBadgeInfo } from "../lib/defaults";
+import { formatAge, formatEtaRange, getFreshnessBadgeInfo, getGateBadgeInfo } from "../lib/defaults";
 
 const SPEED_SOURCE_LABELS = {
   rolling: "Rolling average (GPS + history)",
@@ -84,12 +84,15 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
             <div className="detail-stat">
               <label>Estimated Arrival</label>
               <strong className="mono">
-                {bus.etaMins === null
-                  ? "Already passed"
-                  : bus.etaMins === 0
-                    ? "Arriving now"
-                    : `${bus.etaMins} min${bus.etaMins === 1 ? "" : "s"}`}
+                {formatEtaRange(bus, { compact: false })}
               </strong>
+              {(bus.dwellMins > 0 || bus.lagCreditMins > 0) && (
+                <div className="field-hint">
+                  {bus.dwellMins > 0 ? `+${bus.dwellMins}m stop dwell` : ""}
+                  {bus.dwellMins > 0 && bus.lagCreditMins > 0 ? " · " : ""}
+                  {bus.lagCreditMins > 0 ? `−${bus.lagCreditMins}m GPS lag` : ""}
+                </div>
+              )}
             </div>
             <div className="detail-stat">
               <label>Speed Used</label>

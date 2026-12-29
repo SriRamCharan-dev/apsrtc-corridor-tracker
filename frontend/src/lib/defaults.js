@@ -56,12 +56,26 @@ export function formatAge(seconds) {
   return rem > 0 ? `${mins}m ${rem}s ago` : `${mins}m ago`;
 }
 
+export function formatEtaRange(bus, { compact = true } = {}) {
+  if (!bus || bus.etaMins === null || bus.etaMins === undefined) {
+    return compact ? "—" : "Already passed";
+  }
+  const low = typeof bus.etaLowMins === "number" ? bus.etaLowMins : bus.etaMins;
+  const high = typeof bus.etaHighMins === "number" ? bus.etaHighMins : low;
+  if (low === 0 && high <= 1) return compact ? "NOW" : "Now";
+  if (high > low) {
+    return compact ? `${low}–${high}m` : `${low}–${high} mins`;
+  }
+  return compact ? `${low}m` : `${low} min${low === 1 ? "" : "s"}`;
+}
+
 export function formatLeaveHeadline(bus, walkMins) {
   if (!bus) return { text: "No active buses yet", tone: "neutral" };
-  if (bus.isStale) return { text: `Last seen ~${bus.etaMins}m away`, tone: "warn" };
+  const rangeStr = formatEtaRange(bus, { compact: true });
+  if (bus.isStale) return { text: `Last seen ~${rangeStr}`, tone: "warn" };
   if (bus.boardingCheck?.stopsAtYou === "no") {
     return {
-      text: bus.etaMins === 0 ? "Non-stop passing now" : `Non-stop in ${bus.etaMins} min${bus.etaMins === 1 ? "" : "s"}`,
+      text: bus.etaMins === 0 ? "Non-stop passing now" : `Non-stop in ${formatEtaRange(bus, { compact: false })}`,
       tone: "neutral",
     };
   }
@@ -77,7 +91,7 @@ export function formatLeaveHeadline(bus, walkMins) {
   if (bus.leaveInMins >= -1) {
     return { text: "Leave now", tone: "live" };
   }
-  return { text: `Tight (${bus.etaMins}m ETA · ${walkMins}m walk)`, tone: "warn" };
+  return { text: `Tight (${rangeStr} ETA · ${walkMins}m walk)`, tone: "warn" };
 }
 
 export function getGateBadgeInfo(bus) {

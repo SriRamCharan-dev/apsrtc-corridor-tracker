@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Clock, Navigation, Users } from "lucide-react";
 import {
   formatAge,
+  formatEtaRange,
   formatLeaveHeadline,
   getFreshnessBadgeInfo,
   getGateBadgeInfo,
@@ -77,7 +78,7 @@ function BusRow({ bus, selected, onSelect }) {
         </div>
         <div className="bus-eta-box">
           <div className="bus-eta-main">
-            {bus.etaMins === 0 ? "NOW" : `${bus.etaMins}m`}
+            {formatEtaRange(bus, { compact: true })}
           </div>
           <div className={`bus-eta-sub ${leaveClass}`}>{leaveText}</div>
         </div>
@@ -118,8 +119,11 @@ export default function BusCardList({
   const activeBuses = buses.filter((b) => !b.isStale);
   const oldSignalBuses = buses.filter((b) => b.isStale);
 
-  // Pick the next genuinely catchable bus for the hero card (Stops here -> May stop -> Check board -> any active)
+  // When showing all buses, reuse the backend's exact recommendation (includes the 15m Hi-Tech BS preference rule)
   const heroBus =
+    (filter === "all" && data?.nextBus
+      ? buses.find((b) => b.id === data.nextBus.id)
+      : null) ||
     activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "yes" && b.approachState !== "TIGHT") ||
     activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "yes") ||
     activeBuses.find((b) => b.boardingCheck?.stopsAtYou === "maybe" && b.approachState !== "TIGHT") ||
@@ -128,6 +132,11 @@ export default function BusCardList({
     activeBuses[0] ||
     oldSignalBuses[0] ||
     null;
+
+  const promotedHiTech =
+    filter === "all" && data?.promotedHiTechFrom && heroBus?.id === data?.nextBus?.id
+      ? data.promotedHiTechFrom
+      : null;
 
   const heroHeadline = formatLeaveHeadline(heroBus, walkMins);
   const heroFresh = heroBus ? getFreshnessBadgeInfo(heroBus) : null;
@@ -271,7 +280,14 @@ export default function BusCardList({
             <div className="reality-note">
               Skipping closer: {closerNonStops.length} non-stop{" "}
               {closerNonStops.length === 1 ? "bus" : "buses"} ({closerNonStops[0].serviceLabel},{" "}
-              {closerNonStops[0].etaMins}m away) — likely won&apos;t stop here.
+              {formatEtaRange(closerNonStops[0], { compact: true })} away) — likely won&apos;t stop here.
+            </div>
+          )}
+
+          {promotedHiTech && (
+            <div className="reality-note">
+              Direct to Hi-Tech BS (+{promotedHiTech.extraWaitMins}m wait vs {promotedHiTech.serviceLabel}{" "}
+              ending at RJY Complex).
             </div>
           )}
 
@@ -279,10 +295,11 @@ export default function BusCardList({
             <div>
               <div className="metric-label">Road ETA</div>
               <div className="metric-value mono">
-                {heroBus.etaMins === 0 ? "Now" : `${heroBus.etaMins} min${heroBus.etaMins === 1 ? "" : "s"}`}
+                {formatEtaRange(heroBus, { compact: false })}
               </div>
               <div className="metric-sub">
-                {heroBus.distanceKm} km away ({walkMins}m walk)
+                {heroBus.distanceKm} km away · {walkMins}m walk
+                {heroBus.dwellMins >= 1 ? ` · ~${Math.round(heroBus.dwellMins)}m stops` : ""}
               </div>
             </div>
             <div>

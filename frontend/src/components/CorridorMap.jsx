@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import * as maplibregl from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Compass, Crosshair, Maximize2, Minimize2, MapPin } from "lucide-react";
+import { formatEtaRange } from "../lib/defaults";
 
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
@@ -447,11 +448,7 @@ export default function CorridorMap({
       if (isSelected) clsParts.push("selected");
 
       const etaTag =
-        typeof bus.etaMins === "number"
-          ? bus.etaMins === 0
-            ? "NOW"
-            : `${bus.etaMins}m`
-          : "";
+        typeof bus.etaMins === "number" ? formatEtaRange(bus, { compact: true }) : "";
 
       const html = `${etaTag ? `<span class="bus-marker-eta">${etaTag}</span>` : ""}${create3DBusSvg(
         bus

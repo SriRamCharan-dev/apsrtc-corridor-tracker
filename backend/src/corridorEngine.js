@@ -11,6 +11,9 @@ import {
 export const DELAYED_THRESHOLD_SECONDS = 180;
 export const STALE_THRESHOLD_SECONDS = 360;
 export const FALLBACK_SPEED_KMH = 35;
+const UNMATCHED_MAX_AGE_SECONDS = 180;
+const UNMATCHED_MAX_BEARING_DIFF_DEG = 50;
+const MAX_TELEPORT_SPEED_KMH = 100;
 const MIN_MOVING_SPEED_KMH = 12;
 const MAX_PLAUSIBLE_SPEED_KMH = 80;
 const PASSED_GRACE_KM = 0.45;
@@ -21,6 +24,18 @@ const UNMATCHED_ADB_BUFFER_KM = 0.25;
 const SPUR_HITECH_KM = 3.19;
 const SPUR_TOTAL_KM = 6.44;
 const MAIN_LALACHERUVU_KM = 5.92;
+const HITECH_PREFERENCE_WINDOW_MINS = 15;
+
+// Realistic ADB Road cruise profiles & stop-dwell buffers by service category
+const CLASS_SPEED_PROFILES = {
+  local: { default: 32, min: 14, max: 52, majorDwellMins: 2.0, minorDwellMins: 0.5 },
+  express: { default: 40, min: 16, max: 62, majorDwellMins: 1.5, minorDwellMins: 0 },
+  nonstop: { default: 46, min: 20, max: 72, majorDwellMins: 0.5, minorDwellMins: 0 },
+  unknown: { default: 35, min: 14, max: 60, majorDwellMins: 1.0, minorDwellMins: 0.25 },
+};
+
+// Major towns/stands where buses dwell longest (Rajanagaram, Peddapuram, Samarlakota, RJY Complex, Hi-Tech BS)
+const MAJOR_STOP_IDS = new Set(["12491", "11641", "13411", "12461", "13121"]);
 
 export const OCCUPANCY_LABELS = {
   EMPTY: { label: "Empty", short: "Empty", level: 0 },
@@ -197,10 +212,10 @@ function inferDirection(bearing, tangentEastDeg, deltaKm, dirHint, corridorKm, r
 }
 
 /**
- * Compute rolling speed (km/h) from GPS speed and recent displacement history.
- * Falls back to ~35 km/h on ADB Road when speed is 0 at a stop.
+ * Compute class-clamped rolling speed (km/h) from GPS speed and recent displacement history.
  */
-function computeEffectiveSpeed(instantSpeedKmh, history) {
+function computeEffectiveSpeed(instantSpeedKmh, history, serviceCategory = "unknown") {
+  const profile = CLASS_SPEED_PROFILES[serviceCategory] || CLASS_SPEED_PROFILES.unknown;
   let displacementSpeedKmh = null;
   if (history && history.length >= 2) {
     const oldest = history[0];
@@ -223,23 +238,49 @@ function computeEffectiveSpeed(instantSpeedKmh, history) {
   if (validInstant && displacementSpeedKmh !== null) {
     const blended = instantSpeedKmh * 0.65 + displacementSpeedKmh * 0.35;
     return {
-      effectiveSpeedKmh: Math.round(Math.max(MIN_MOVING_SPEED_KMH, blended)),
+      effectiveSpeedKmh: Math.round(Math.min(profile.max, Math.max(profile.min, blended))),
       speedSource: "rolling",
     };
   }
   if (validInstant) {
     return {
-      effectiveSpeedKmh: Math.round(Math.max(MIN_MOVING_SPEED_KMH, instantSpeedKmh)),
+      effectiveSpeedKmh: Math.round(Math.min(profile.max, Math.max(profile.min, instantSpeedKmh))),
       speedSource: "gps",
     };
   }
   if (displacementSpeedKmh !== null) {
     return {
-      effectiveSpeedKmh: Math.round(displacementSpeedKmh),
+      effectiveSpeedKmh: Math.round(Math.min(profile.max, Math.max(profile.min, displacementSpeedKmh))),
       speedSource: "displacement",
     };
   }
-  return { effectiveSpeedKmh: FALLBACK_SPEED_KMH, speedSource: "fallback" };
+  return { effectiveSpeedKmh: profile.default, speedSource: "fallback" };
+}
+
+/**
+ * Sum realistic dwell minutes for intermediate stops strictly between the bus and boarding stop.
+ */
+function computeDwellMins(serviceCategory, fromKm, toKm, stops) {
+  const profile = CLASS_SPEED_PROFILES[serviceCategory] || CLASS_SPEED_PROFILES.unknown;
+  const lo = Math.min(fromKm, toKm) + 0.35;
+  const hi = Math.max(fromKm, toKm) - 0.35;
+  if (hi <= lo) return { dwellMins: 0, majorStopsAhead: 0, minorStopsAhead: 0 };
+
+  let majorStopsAhead = 0;
+  let minorStopsAhead = 0;
+  for (const s of stops || []) {
+    if (s.km > lo && s.km < hi) {
+      if (MAJOR_STOP_IDS.has(s.id)) majorStopsAhead++;
+      else minorStopsAhead++;
+    }
+  }
+  const dwellMins =
+    majorStopsAhead * profile.majorDwellMins + minorStopsAhead * profile.minorDwellMins;
+  return {
+    dwellMins: Number(dwellMins.toFixed(1)),
+    majorStopsAhead,
+    minorStopsAhead,
+  };
 }
 
 /**
@@ -252,6 +293,8 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
   const { corridorLine, hiTechSpur, routes, trips, serviceTypes, stops } = index;
   const dedupedByPlate = new Map();
   let matchedTripsTotal = 0;
+  let unmatchedFiltered = 0;
+  let jumpGlitchesDropped = 0;
 
   for (const entity of rawEntities || []) {
     const v = entity?.vehicle;
@@ -294,13 +337,29 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
     }
 
     if (!isOnCorridorTrip) {
-      // Keep unmapped buses only if directly riding on the ADB Road carriageway between Diwancheruvu and Peddapuram
+      // Keep unmapped buses only if directly riding on the ADB Road carriageway between Diwancheruvu and Peddapuram,
+      // with a recent fix (<=3 min), and aligned to the road (not crossing side streets or parked).
       if (proj.perpDistKm > UNMATCHED_ADB_BUFFER_KM || lng < 81.83 || lng > 82.16) {
         continue;
       }
-      // Require an active GPS fix timestamp and non-zero speed or clear corridor heading
       const tsUn = Number(v?.timestamp || 0);
-      if (!tsUn || nowSec - tsUn > STALE_THRESHOLD_SECONDS) continue;
+      if (!tsUn || nowSec - tsUn > UNMATCHED_MAX_AGE_SECONDS) {
+        unmatchedFiltered++;
+        continue;
+      }
+      const rawSpdKmh = typeof pos.speed === "number" ? pos.speed * 3.6 : null;
+      if (rawSpdKmh !== null && rawSpdKmh < 3) {
+        unmatchedFiltered++;
+        continue;
+      }
+      if (typeof pos.bearing === "number" && Number.isFinite(pos.bearing)) {
+        const eastDiff = angleDiffDeg(pos.bearing, proj.rawTangentEastDeg);
+        const westDiff = angleDiffDeg(pos.bearing, (proj.rawTangentEastDeg + 180) % 360);
+        if (Math.min(eastDiff, westDiff) > UNMATCHED_MAX_BEARING_DIFF_DEG) {
+          unmatchedFiltered++;
+          continue;
+        }
+      }
     }
 
     const ts = Number(v?.timestamp || 0) || Math.floor(nowSec);
@@ -348,11 +407,21 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
           )
       : item.proj.km;
 
-    // Update rolling position history (max 6 samples, pruned > 15 min)
+    // Update rolling position history (max 6 samples, pruned > 15 min) with impossible-jump guard
     const histKey = item.tripId ? `${item.plate}::${item.tripId}` : item.entityId;
     let hist = historyMap.get(histKey) || [];
     hist = hist.filter((h) => item.ts - h.ts <= 900 && item.ts >= h.ts);
     const last = hist[hist.length - 1];
+    if (last && item.ts > last.ts) {
+      const dtHours = (item.ts - last.ts) / 3600;
+      const jumpKm = haversineKm(last.lat, last.lng, item.lat, item.lng);
+      const impliedKmh = dtHours > 0 ? jumpKm / dtHours : 0;
+      if (jumpKm > 0.5 && impliedKmh > MAX_TELEPORT_SPEED_KMH) {
+        // Impossible teleport (duplicate plate/ETM collision or bad GPS jump) — drop this fix
+        jumpGlitchesDropped++;
+        continue;
+      }
+    }
     if (!last || last.ts !== item.ts) {
       hist.push({ ts: item.ts, km, lat: item.lat, lng: item.lng });
       if (hist.length > 6) hist = hist.slice(-6);
@@ -386,7 +455,6 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
           ? activeProj.rawTangentEastDeg
           : item.bearing;
 
-    const { effectiveSpeedKmh, speedSource } = computeEffectiveSpeed(item.rawSpeedKmh, hist);
     const ageSeconds = Math.max(0, Math.round(nowSec - item.ts));
     const freshness = getFreshness(ageSeconds);
     const isStale = freshness === "stale";
@@ -419,6 +487,12 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       serviceNo = sNo || "";
       stopSequence = (stopIdxs || []).map((idx) => stops[idx]?.shortName || "").filter(Boolean);
     }
+
+    const { effectiveSpeedKmh, speedSource } = computeEffectiveSpeed(
+      item.rawSpeedKmh,
+      hist,
+      serviceCategory
+    );
 
     buses.push({
       id: item.entityId,
@@ -479,6 +553,8 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       delayedCount: buses.filter((b) => b.freshness === "delayed").length,
       staleCount: buses.filter((b) => b.isStale).length,
       liveCount: buses.filter((b) => !b.isStale).length,
+      jumpGlitchesDropped,
+      unmatchedFiltered,
     },
   };
 }
@@ -598,14 +674,45 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     }
 
     const remainingKm = Number(Math.max(0, signedKm).toFixed(1));
-    const rawEtaMins = (remainingKm / speedKmh) * 60;
-    const etaMins = remainingKm < 0.25 ? 0 : Math.max(1, Math.round(rawEtaMins));
-    const leaveInMins = etaMins - walkMins;
+    const { dwellMins, majorStopsAhead, minorStopsAhead } = computeDwellMins(
+      bus.serviceCategory,
+      bus.corridorKm,
+      boardingKm,
+      index.stops
+    );
+    const rawDriveMins = (remainingKm / speedKmh) * 60;
+    // Credit elapsed fix lag only for moving buses (never extrapolate a stationary or >6m frozen pin past reality)
+    const isMoving = bus.speedSource !== "fallback" && !isStale;
+    const lagCreditMins = isMoving ? Math.min(ageSeconds, STALE_THRESHOLD_SECONDS) / 60 : 0;
+
+    let etaLowMins = 0;
+    let etaHighMins = 0;
+    if (remainingKm >= 0.25) {
+      const lowFloat = Math.max(0, rawDriveMins - lagCreditMins + dwellMins * 0.45);
+      const uncertaintyPad = freshness === "delayed" ? 1.5 : 0.75;
+      const highFloat = Math.max(
+        lowFloat,
+        rawDriveMins + dwellMins * 1.15 - lagCreditMins * 0.25 + uncertaintyPad
+      );
+      etaLowMins = Math.max(1, Math.round(lowFloat));
+      etaHighMins = Math.max(etaLowMins, Math.round(highFloat));
+      if (etaHighMins === etaLowMins && remainingKm >= 1.5 && ageSeconds >= 45) {
+        etaHighMins = etaLowMins + 1;
+      }
+    } else {
+      etaLowMins = 0;
+      etaHighMins = 1;
+    }
+
+    // Conservative early end drives "Leave in Xm" so the commuter never misses a fast bus
+    const etaMins = etaLowMins;
+    const etaMidMins = Math.round((etaLowMins + etaHighMins) / 2);
+    const leaveInMins = etaLowMins - walkMins;
 
     let approachState = "UPCOMING";
     if (isStale) {
       approachState = "STALE";
-    } else if (remainingKm < 0.35) {
+    } else if (remainingKm < 0.35 || etaLowMins === 0) {
       approachState = "ARRIVING";
     } else if (leaveInMins >= -1 && leaveInMins <= 2) {
       approachState = "LEAVE_NOW";
@@ -622,6 +729,13 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       boardingCheck,
       distanceKm: remainingKm,
       etaMins,
+      etaLowMins,
+      etaHighMins,
+      etaMidMins,
+      dwellMins,
+      majorStopsAhead,
+      minorStopsAhead,
+      lagCreditMins: Number(lagCreditMins.toFixed(1)),
       leaveInMins,
       approachState,
     });
@@ -630,12 +744,12 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
   // Sort: active (live/delayed) strictly by ETA so user sees real arrival order; old-signal (>6m) at the bottom
   approaching.sort((a, b) => {
     if (a.isStale !== b.isStale) return a.isStale ? 1 : -1;
-    return a.etaMins - b.etaMins || a.distanceKm - b.distanceKm;
+    return a.etaLowMins - b.etaLowMins || a.distanceKm - b.distanceKm;
   });
   passed.sort((a, b) => a.distanceKm - b.distanceKm);
 
   const activeApproaching = approaching.filter((b) => !b.isStale);
-  const nextRecommended =
+  let nextRecommended =
     activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "yes" && b.approachState !== "TIGHT") ||
     activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "yes") ||
     activeApproaching.find((b) => b.boardingCheck.stopsAtYou === "maybe" && b.approachState !== "TIGHT") ||
@@ -644,6 +758,35 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     activeApproaching[0] ||
     approaching[0] ||
     null;
+
+  // Evening Hi-Tech BS preference: if best bus ends at RJY Complex, prefer an exact Hi-Tech BS bus within 15 mins
+  let promotedHiTechFrom = null;
+  if (
+    mode === "evening" &&
+    destinationStop?.id === "13121" &&
+    nextRecommended &&
+    !nextRecommended.isStale &&
+    nextRecommended.boardingCheck.destStatus === "nearby"
+  ) {
+    const exactHiTech = activeApproaching.find(
+      (b) =>
+        b.id !== nextRecommended.id &&
+        b.boardingCheck.destStatus === "exact" &&
+        (b.boardingCheck.stopsAtYou === "yes" || b.boardingCheck.stopsAtYou === "maybe") &&
+        b.approachState !== "TIGHT" &&
+        b.etaLowMins <= nextRecommended.etaLowMins + HITECH_PREFERENCE_WINDOW_MINS
+    );
+    if (exactHiTech) {
+      promotedHiTechFrom = {
+        plate: nextRecommended.plate,
+        serviceLabel: nextRecommended.serviceLabel,
+        etaLowMins: nextRecommended.etaLowMins,
+        etaHighMins: nextRecommended.etaHighMins,
+        extraWaitMins: Math.max(0, exactHiTech.etaLowMins - nextRecommended.etaLowMins),
+      };
+      nextRecommended = exactHiTech;
+    }
+  }
 
   return {
     mode,
@@ -681,6 +824,7 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       nextBusLeaveInMins: nextRecommended ? nextRecommended.leaveInMins : null,
     },
     nextBus: nextRecommended,
+    promotedHiTechFrom,
     buses: approaching,
     passedBuses: passed,
     lastError: cachedSnapshot.lastError,

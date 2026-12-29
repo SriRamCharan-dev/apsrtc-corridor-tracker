@@ -76,7 +76,7 @@ test("ingestCorridorVehicles filters off-corridor buses, deduplicates plates, an
   assert.equal(westBus.direction, "westbound");
   assert.equal(westBus.freshness, "stale");
   assert.equal(westBus.isStale, true);
-  assert.equal(westBus.effectiveSpeedKmh, 35, "Expected 35 km/h fallback when speed=0");
+  assert.equal(westBus.effectiveSpeedKmh, 32, "Expected 32 km/h local Pallevelugu fallback when speed=0");
 
   // Evening mode from Pragati Gate should show westBus as stale approaching with boardingCheck
   const eveningResp = buildCorridorResponse(
@@ -198,4 +198,105 @@ test("evening default stop is Pragati Engineering College Gate and buses snap on
   assert.equal(b.snappedToRoad, true);
   assert.ok(b.rawLat !== b.lat, "Expected rawLat to differ from snapped lat");
   assert.ok(b.perpDistKm > 0.05 && b.perpDistKm < 0.3, `Unexpected perpDistKm: ${b.perpDistKm}`);
+});
+
+test("accuracy v2: ETA range includes dwell & lag credit, jump guard drops >100 km/h teleports, and parked/off-lane unmatched buses are filtered", () => {
+  const nowSec = 1798543500;
+  const pvTrip = Object.keys(index.trips).find((id) => index.trips[id][1] === "PV");
+
+  // 1. Seed history for AP05Z9999 near Samarlakota, then feed an impossible 20 km jump in 10s
+  const historyMap = new Map();
+  ingestCorridorVehicles(
+    [
+      {
+        id: "j1",
+        vehicle: {
+          trip: { tripId: pvTrip },
+          position: { latitude: 17.04604, longitude: 82.16825, bearing: 270, speed: 9 },
+          timestamp: String(nowSec - 10),
+          vehicle: { licensePlate: "AP05Z9999" },
+        },
+      },
+    ],
+    index,
+    historyMap,
+    nowSec
+  );
+  const afterJump = ingestCorridorVehicles(
+    [
+      {
+        id: "j1",
+        vehicle: {
+          trip: { tripId: pvTrip },
+          position: { latitude: 17.08498, longitude: 82.05488, bearing: 270, speed: 9 }, // ~12.8 km in 10s
+          timestamp: String(nowSec),
+          vehicle: { licensePlate: "AP05Z9999" },
+        },
+      },
+      // Parked unmatched bus (speed = 0) directly on ADB Road — should be filtered out
+      {
+        id: "u_parked",
+        vehicle: {
+          position: { latitude: 17.08498, longitude: 82.05488, bearing: 270, speed: 0 },
+          timestamp: String(nowSec - 20),
+          vehicle: { licensePlate: "AP05Z0001" },
+        },
+      },
+      // Moving unmatched bus crossing perpendicularly (bearing 180° across E-W SH15) — should be filtered out
+      {
+        id: "u_cross",
+        vehicle: {
+          position: { latitude: 17.08498, longitude: 82.05488, bearing: 180, speed: 10 },
+          timestamp: String(nowSec - 20),
+          vehicle: { licensePlate: "AP05Z0002" },
+        },
+      },
+      // Legit moving westbound unmatched bus aligned to SH15 — should be kept
+      {
+        id: "u_ok",
+        vehicle: {
+          position: { latitude: 17.08498, longitude: 82.05488, bearing: 275, speed: 10 },
+          timestamp: String(nowSec - 20),
+          vehicle: { licensePlate: "AP05Z0003" },
+        },
+      },
+    ],
+    index,
+    historyMap,
+    nowSec
+  );
+  assert.equal(afterJump.stats.jumpGlitchesDropped, 1, "Expected impossible >100 km/h jump dropped");
+  assert.equal(afterJump.buses.some((b) => b.plate === "AP05Z0001"), false, "Expected parked unmatched dropped");
+  assert.equal(afterJump.buses.some((b) => b.plate === "AP05Z0002"), false, "Expected cross-road unmatched dropped");
+  assert.equal(afterJump.buses.some((b) => b.plate === "AP05Z0003"), true, "Expected moving aligned unmatched kept");
+
+  // 2. Verify ETA range (etaLowMins <= etaHighMins) + dwell buffer for Pallevelugu passing Peddapuram
+  const snap = ingestCorridorVehicles(
+    [
+      {
+        id: "eta1",
+        vehicle: {
+          trip: { tripId: pvTrip },
+          position: { latitude: 17.05348, longitude: 82.16674, bearing: 320, speed: 9.7 }, // ~35 km/h near Samarlakota
+          timestamp: String(nowSec - 90),
+          vehicle: { licensePlate: "AP05Z4444" },
+        },
+      },
+    ],
+    index,
+    new Map(),
+    nowSec
+  );
+  const eve = buildCorridorResponse(
+    { ...snap, fetchedAt: nowSec * 1000, upstreamStatus: null, lastError: null },
+    index,
+    { mode: "evening", stopId: "surampalem-pragati", walkMins: 3 },
+    nowSec
+  );
+  const bus = eve.buses[0];
+  assert.ok(bus.etaLowMins > 0, "Expected positive etaLowMins");
+  assert.ok(bus.etaHighMins > bus.etaLowMins, `Expected ETA range, got ${bus.etaLowMins}-${bus.etaHighMins}`);
+  assert.ok(bus.dwellMins >= 2, `Expected Peddapuram major stop dwell >=2m, got ${bus.dwellMins}`);
+  assert.ok(bus.lagCreditMins >= 1.4, `Expected ~1.5m lag credit, got ${bus.lagCreditMins}`);
+  assert.equal(bus.leaveInMins, bus.etaLowMins - 3, "Expected conservative early-end countdown");
 });

@@ -13,6 +13,7 @@ export async function fetchCorridorMeta(signal) {
 export async function fetchCorridorLive({ mode, settings, signal }) {
   const params = new URLSearchParams({ mode });
   const isMorning = mode === "morning";
+  if (!isMorning) params.set("homeStopId", settings.homeStopId || settings.morningStopId);
   const stopId = isMorning ? settings.morningStopId : settings.eveningStopId;
   const customLat = isMorning ? settings.morningCustomLat : settings.eveningCustomLat;
   const customLng = isMorning ? settings.morningCustomLng : settings.eveningCustomLng;

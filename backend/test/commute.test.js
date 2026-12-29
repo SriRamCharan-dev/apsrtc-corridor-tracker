@@ -34,3 +34,24 @@ test("engine provides gate estimate after boarding and handles terminal uncertai
   assert.ok(mid.buses[0].collegeEta.low>mid.buses[0].etaHighMins);
   assert.equal(response("surampalem-pragati").buses[0].collegeEta,null);
 });
+
+test("evening uses westbound destination, walking time and later backup without class deadline",()=>{
+  const night=now+10*3600000;
+  const live={plate:"W",direction:"westbound",tripMatched:true,stopsAtGate:true,
+    serviceCategory:"local",effectiveSpeedKmh:36,speedKmh:36,gpsTimestamp:night/1000,corridorKm:43};
+  const response=homeStopId=>buildCorridorResponse({buses:[live]},getCorridorIndex(),
+    {mode:"evening",homeStopId,walkMins:3},night/1000);
+  const trip=response("12491");
+  const first=trip.buses[0];
+  assert.equal(trip.destinationStop.id,"12491");
+  assert.ok(first.homeEta.low>first.etaHighMins);
+  const later={...first,plate:"X",etaLowMins:first.etaLowMins+4,homeEta:{low:first.homeEta.low+4,high:first.homeEta.high+4}};
+  const result=planCommute(trip,[first,later],night,"09:00");
+  assert.equal(result.margin,null);
+  assert.equal(result.leaveIn,first.etaLowMins-3);
+  assert.equal(result.backup.bus.plate,"X");
+  assert.equal(planCommute(trip,[{...first,corridorKm:30}],night),null);
+  assert.equal(response("6161").buses[0].homeEta,null);
+  const confirmed={...later,boardingCheck:{...later.boardingCheck,destStatus:"exact"}};
+  assert.equal(planCommute(trip,[first,confirmed],night).bus.plate,"X");
+});

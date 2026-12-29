@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS = {
   eveningCustomLat: null,
   eveningCustomLng: null,
   eveningCustomName: "",
+  homeStopId: "",
   eveningWalkMins: 3,
 
   showNonStop: true,

@@ -102,7 +102,7 @@ function BusRow({ bus, selected, onSelect }) {
 }
 
 export default function BusCardList({
-  data, now, classTime, morning,
+  data, now, classTime, currentTrip,
   buses,
   filter,
   onFilterChange,
@@ -135,7 +135,7 @@ export default function BusCardList({
     oldSignalBuses[0] ||
     null;
 
-  const plan = morning && !error && !data?.lastError && filter === "all"
+  const plan = currentTrip && !error && !data?.lastError && filter === "all"
     ? planCommute(data, buses, now, classTime) : null;
 
   const promotedHiTech =

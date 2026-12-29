@@ -655,7 +655,8 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
   const destinationStop =
     mode === "morning"
       ? index.stops.find((s) => s.id === "surampalem-pragati") || index.stops[index.stops.length - 1]
-      : index.stops.find((s) => s.id === "13121") || index.stops[0];
+      : index.stops.find(s => s.isPreset && s.id === params.homeStopId) ||
+        index.stops.find(s => s.id === "13121") || index.stops[0];
 
   const boardingKm = boardingStop.km;
   const approaching = [];
@@ -719,6 +720,13 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
         index, speedKmh, freshness, ageSeconds, isStale);
       collegeEta = { low: gate.etaLowMins, high: gate.etaHighMins };
     }
+    let homeEta = null;
+    if (mode === "evening" && destinationStop.km < boardingKm && bus.corridorKm >= boardingKm &&
+        (boardingCheck.destStatus === "exact" || bus.stopsAtGate === true)) {
+      const home = forecast(bus, bus.corridorKm - destinationStop.km, destinationStop.km,
+        index, speedKmh, freshness, ageSeconds, isStale);
+      homeEta = { low: home.etaLowMins, high: home.etaHighMins };
+    }
     const etaMins = etaLowMins;
     const etaMidMins = Math.round((etaLowMins + etaHighMins) / 2);
     const leaveInMins = etaLowMins - walkMins;
@@ -747,6 +755,7 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       etaHighMins,
       etaMidMins,
       collegeEta,
+      homeEta,
       dwellMins,
       majorStopsAhead,
       minorStopsAhead,

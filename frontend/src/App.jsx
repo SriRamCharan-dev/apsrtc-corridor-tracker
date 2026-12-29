@@ -206,7 +206,7 @@ export default function App() {
         <BusCardList
           now={tickNowMs}
           classTime={settings.classTime}
-          morning={mode === "morning" && data?.requestSettings === settings}
+          currentTrip={mode === data?.mode && data?.requestSettings === settings}
           data={data}
           buses={filteredBuses}
           filter={filter}

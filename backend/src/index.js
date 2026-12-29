@@ -110,6 +110,7 @@ app.get("/api/corridor", (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=5");
   const payload = buildCorridorResponse(snap, index, {
     mode: req.query.mode,
+    homeStopId: req.query.homeStopId,
     stopId: req.query.stopId,
     stopName: req.query.stopName,
     lat: req.query.lat,

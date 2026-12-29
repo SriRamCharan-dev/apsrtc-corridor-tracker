@@ -81,10 +81,18 @@ export default function SettingsModal({
             </div>
           </div>
 
-          {/* Evening Boarding Stop */}
+          <div className="field-group">
+            <label className="field-label" htmlFor="home-stop">Evening destination</label>
+            <select id="home-stop" className="select-input" value={settings.homeStopId}
+              onChange={e => update({homeStopId:e.target.value})}>
+              <option value="">{settings.morningStopId === "custom" ? "Default · Hi-Tech BS" : "Use morning boarding stop"}</option>
+              {presetStops.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+            <small>Choose a stop west of your evening boarding point for an arrival estimate.</small>
+          </div>
           <div className="field-group">
             <label className="field-label" htmlFor="evening-stop-select">
-              Evening Boarding Stop (Westbound → Hi-Tech BS)
+              Evening Boarding Stop (Westbound)
             </label>
             <select
               id="evening-stop-select"

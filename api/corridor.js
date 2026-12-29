@@ -18,6 +18,7 @@ export default async function handler(req, res) {
 
     const payload = buildCorridorResponse(snapshot, index, {
       mode: query.mode,
+      homeStopId: query.homeStopId,
       stopId: query.stopId,
       stopName: query.stopName,
       lat: query.lat,

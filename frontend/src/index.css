@@ -493,7 +493,6 @@ select {
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: scale 0.16s ease, filter 0.16s ease;
   padding: 0;
 }
 
@@ -502,13 +501,20 @@ select {
   overflow: visible;
   filter: drop-shadow(0 3px 5px rgba(15, 23, 42, 0.25));
   pointer-events: none;
+  transition: scale 0.16s ease, filter 0.16s ease;
+  transform-origin: center;
 }
 
+/* Scale ONLY the inner SVG — never .bus-marker (which MapLibre positions via translate()) */
 .bus-marker:hover,
 .bus-marker.selected {
+  z-index: 20;
+}
+
+.bus-marker:hover .bus-3d-svg,
+.bus-marker.selected .bus-3d-svg {
   scale: 1.18;
   filter: drop-shadow(0 0 8px rgba(11, 99, 206, 0.55));
-  z-index: 20;
 }
 
 .bus-marker.stale {
@@ -1677,6 +1683,12 @@ select {
     border-left: 1px solid var(--border);
     padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) 12px;
     box-shadow: none;
+    overflow-x: hidden;
+  }
+
+  .filter-row {
+    margin: 0;
+    padding: 2px 0;
   }
 
   .sheet-handle-btn,

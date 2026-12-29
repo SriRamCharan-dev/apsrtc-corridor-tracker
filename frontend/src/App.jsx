@@ -55,7 +55,7 @@ export default function App() {
     setIsPolling(true);
     try {
       const payload = await fetchCorridorLive({ mode, settings, signal: ctrl.signal });
-      setData(payload);
+      setData({ ...payload, requestSettings: settings });
       setError(null);
       setLastFetchedMs(Date.now());
     } catch (err) {
@@ -204,6 +204,9 @@ export default function App() {
         />
 
         <BusCardList
+          now={tickNowMs}
+          classTime={settings.classTime}
+          morning={mode === "morning" && data?.requestSettings === settings}
           data={data}
           buses={filteredBuses}
           filter={filter}

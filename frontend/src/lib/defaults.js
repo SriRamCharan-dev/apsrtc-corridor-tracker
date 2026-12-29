@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS = {
   morningCustomLng: null,
   morningCustomName: "",
   morningWalkMins: 5,
+  classTime: "09:00",
 
   eveningStopId: "surampalem-pragati", // Pragati Engg. College Gate (Surampalem)
   eveningCustomLat: null,

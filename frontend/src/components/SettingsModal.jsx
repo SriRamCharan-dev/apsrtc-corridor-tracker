@@ -26,7 +26,12 @@ export default function SettingsModal({
         </div>
 
         <div className="modal-body"><Accuracy />
-          {/* Morning Boarding Stop */}
+          <div className="field-group">
+            <label className="field-label" htmlFor="class-time">First class · IST</label>
+            <input className="select-input" id="class-time" type="time" value={settings.classTime}
+              onChange={e => update({ classTime: e.target.value })} />
+            <small>Arrival estimates end at Pragati Gate. Allow time to walk to class.</small>
+          </div>
           <div className="field-group">
             <label className="field-label" htmlFor="morning-stop-select">
               Morning Boarding Stop (Eastbound → Surampalem)

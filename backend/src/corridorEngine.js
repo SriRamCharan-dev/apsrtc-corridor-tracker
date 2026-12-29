@@ -68,6 +68,41 @@ function getFreshness(ageSeconds) {
 /**
  * Plain-language boarding & destination check for the user's chosen stop.
  */
+function forecast(bus, remainingKm, boardingKm, index, speedKmh, freshness, ageSeconds, isStale) {
+  const { dwellMins, majorStopsAhead, minorStopsAhead } = computeDwellMins(
+    bus.serviceCategory,
+    bus.corridorKm,
+    boardingKm,
+    index.stops
+  );
+  const rawDriveMins = (remainingKm / speedKmh) * 60;
+  // Credit elapsed fix lag only for moving buses (never extrapolate a stationary or >6m frozen pin past reality)
+  const isMoving = bus.speedSource !== "fallback" && !isStale;
+  const lagCreditMins = isMoving ? Math.min(ageSeconds, STALE_THRESHOLD_SECONDS) / 60 : 0;
+
+  let etaLowMins = 0;
+  let etaHighMins = 0;
+  if (remainingKm >= 0.25) {
+    const lowFloat = Math.max(0, rawDriveMins - lagCreditMins + dwellMins * 0.45);
+    const uncertaintyPad = freshness === "delayed" ? 1.5 : 0.75;
+    const highFloat = Math.max(
+      lowFloat,
+      rawDriveMins + dwellMins * 1.15 - lagCreditMins * 0.25 + uncertaintyPad
+    );
+    etaLowMins = Math.max(1, Math.round(lowFloat));
+    etaHighMins = Math.max(etaLowMins, Math.round(highFloat));
+    if (etaHighMins === etaLowMins && remainingKm >= 1.5 && ageSeconds >= 45) {
+      etaHighMins = etaLowMins + 1;
+    }
+  } else {
+    etaLowMins = 0;
+    etaHighMins = 1;
+  }
+
+  // Conservative early end drives "Leave in Xm" so the commuter never misses a fast bus
+  return { dwellMins, majorStopsAhead, minorStopsAhead, lagCreditMins, etaLowMins, etaHighMins };
+}
+
 function buildBoardingCheck(bus, boardingStop, destinationStop) {
   const stopSeq = Array.isArray(bus.stopSequence) ? bus.stopSequence : [];
   const lowerSeq = stopSeq.map((s) => s.toLowerCase());
@@ -674,37 +709,16 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     }
 
     const remainingKm = Number(Math.max(0, signedKm).toFixed(1));
-    const { dwellMins, majorStopsAhead, minorStopsAhead } = computeDwellMins(
-      bus.serviceCategory,
-      bus.corridorKm,
-      boardingKm,
-      index.stops
-    );
-    const rawDriveMins = (remainingKm / speedKmh) * 60;
-    // Credit elapsed fix lag only for moving buses (never extrapolate a stationary or >6m frozen pin past reality)
-    const isMoving = bus.speedSource !== "fallback" && !isStale;
-    const lagCreditMins = isMoving ? Math.min(ageSeconds, STALE_THRESHOLD_SECONDS) / 60 : 0;
-
-    let etaLowMins = 0;
-    let etaHighMins = 0;
-    if (remainingKm >= 0.25) {
-      const lowFloat = Math.max(0, rawDriveMins - lagCreditMins + dwellMins * 0.45);
-      const uncertaintyPad = freshness === "delayed" ? 1.5 : 0.75;
-      const highFloat = Math.max(
-        lowFloat,
-        rawDriveMins + dwellMins * 1.15 - lagCreditMins * 0.25 + uncertaintyPad
-      );
-      etaLowMins = Math.max(1, Math.round(lowFloat));
-      etaHighMins = Math.max(etaLowMins, Math.round(highFloat));
-      if (etaHighMins === etaLowMins && remainingKm >= 1.5 && ageSeconds >= 45) {
-        etaHighMins = etaLowMins + 1;
-      }
-    } else {
-      etaLowMins = 0;
-      etaHighMins = 1;
+    const { dwellMins, majorStopsAhead, minorStopsAhead, lagCreditMins, etaLowMins, etaHighMins } =
+      forecast(bus, remainingKm, boardingKm, index, speedKmh, freshness, ageSeconds, isStale);
+    let collegeEta = null;
+    if (mode === "morning" && destinationStop.id === "surampalem-pragati" &&
+        boardingKm < destinationStop.km && bus.corridorKm < destinationStop.km &&
+        (bus.stopsAtGate === true || boardingCheck.destStatus === "exact")) {
+      const gate = forecast(bus, destinationStop.km - bus.corridorKm, destinationStop.km,
+        index, speedKmh, freshness, ageSeconds, isStale);
+      collegeEta = { low: gate.etaLowMins, high: gate.etaHighMins };
     }
-
-    // Conservative early end drives "Leave in Xm" so the commuter never misses a fast bus
     const etaMins = etaLowMins;
     const etaMidMins = Math.round((etaLowMins + etaHighMins) / 2);
     const leaveInMins = etaLowMins - walkMins;
@@ -732,6 +746,7 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       etaLowMins,
       etaHighMins,
       etaMidMins,
+      collegeEta,
       dwellMins,
       majorStopsAhead,
       minorStopsAhead,

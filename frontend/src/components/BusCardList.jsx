@@ -1,3 +1,5 @@
+import Commute from "./Commute";
+import { planCommute } from "../lib/commute";
 import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Clock, Navigation, Users } from "lucide-react";
 import {
@@ -100,7 +102,7 @@ function BusRow({ bus, selected, onSelect }) {
 }
 
 export default function BusCardList({
-  data,
+  data, now, classTime, morning,
   buses,
   filter,
   onFilterChange,
@@ -132,6 +134,9 @@ export default function BusCardList({
     activeBuses[0] ||
     oldSignalBuses[0] ||
     null;
+
+  const plan = morning && !error && !data?.lastError && filter === "all"
+    ? planCommute(data, buses, now, classTime) : null;
 
   const promotedHiTech =
     filter === "all" && data?.promotedHiTechFrom && heroBus?.id === data?.nextBus?.id
@@ -222,6 +227,8 @@ export default function BusCardList({
             Checking which buses actually stop at {isMorning ? "Hi-Tech BS" : "Pragati Gate"}.
           </p>
         </div>
+      ) : plan ? (
+        <Commute plan={plan} stop={data.boardingStop} select={onSelectBus} settings={onOpenSettings} />
       ) : heroBus ? (
         <div
           id="hero-next-bus-card"

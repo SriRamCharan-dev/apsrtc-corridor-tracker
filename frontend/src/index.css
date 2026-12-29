@@ -1775,3 +1775,19 @@ select {
 .monitor {display:grid;gap:8px;padding:14px;border:1px solid currentColor;border-radius:14px;font-size:14px;line-height:1.45;margin-bottom:14px}
 .monitor small {color:var(--text-muted);font-size:12px}
 .monitor :empty {display:none}
+
+.commute {flex:none; background:linear-gradient(145deg,var(--brand-soft),var(--surface) 54%);border:1px solid var(--brand-border);border-radius:var(--radius-xl);padding:16px;box-shadow:var(--shadow-md);font-size:13px;color:var(--text-primary)}
+.commute button {background:none;border:0;padding:0;color:var(--brand);font:inherit;font-weight:650;cursor:pointer;text-align:left}
+.commute header,.commute header span,.trip-choice,.trip-margin {display:flex;align-items:center;gap:6px}
+.commute header,.commute .trip-choice {justify-content:space-between;color:var(--text-primary)}
+.commute header span {font-weight:650}
+.commute h2 {font-size:clamp(22px,5.7vw,28px);letter-spacing:-.04em;margin:14px 0 3px}
+.commute p,.trip-margin {color:var(--live);font-weight:600;margin:0}
+.commute .caution {color:var(--warn)}
+.commute .trip-choice {width:100%;padding:12px 0;margin-top:12px;border-block:1px solid var(--border);font-size:15px}
+.trip-choice small {display:block;color:var(--text-secondary);font-size:12px;font-weight:500;margin-top:4px}
+.trip-times {display:grid;grid-template-columns:1fr 1.3fr;gap:8px;margin:12px 0 6px;font-size:12px;color:var(--text-secondary)}
+.trip-times b {display:block;margin-top:4px;color:var(--text-primary);font-size:13px}
+.trip-margin {font-size:12px}
+.commute .trip-backup {margin-top:12px}
+.commute button:hover {text-decoration:underline}

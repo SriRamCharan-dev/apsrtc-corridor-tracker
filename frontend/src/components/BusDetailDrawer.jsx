@@ -1,3 +1,4 @@
+import { Alert } from "./Monitor";
 import { X } from "lucide-react";
 import { formatAge, formatEtaRange, getFreshnessBadgeInfo, getGateBadgeInfo } from "../lib/defaults";
 
@@ -44,7 +45,7 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
           </button>
         </div>
 
-        <div className="modal-body">
+        <div className="modal-body"><Alert bus={bus} stop={boardingStop} />
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <span className={`badge ${gateBadge.cls}`}>{gateBadge.label}</span>
             <span className={`badge ${freshBadge.cls}`}>{freshBadge.label}</span>

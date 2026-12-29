@@ -1,3 +1,4 @@
+import { Accuracy } from "./Monitor";
 import { MapPin, RotateCcw, X } from "lucide-react";
 import { DEFAULT_SETTINGS } from "../lib/defaults";
 
@@ -24,7 +25,7 @@ export default function SettingsModal({
           </button>
         </div>
 
-        <div className="modal-body">
+        <div className="modal-body"><Accuracy />
           {/* Morning Boarding Stop */}
           <div className="field-group">
             <label className="field-label" htmlFor="morning-stop-select">

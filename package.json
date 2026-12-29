@@ -1,0 +1,16 @@
+{
+  "name": "apsrtc-corridor-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-cost, single-deployment Vercel app (React + MapLibre PWA + Serverless API) for live APSRTC tracking along ADB Road.",
+  "scripts": {
+    "build": "npm --prefix frontend run build",
+    "test": "npm --prefix backend test",
+    "dev:backend": "npm --prefix backend start",
+    "dev:frontend": "npm --prefix frontend run dev"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

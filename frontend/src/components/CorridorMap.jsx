@@ -425,8 +425,17 @@ export default function CorridorMap({
       if (existing) {
         existing.setLngLat([bus.lng, bus.lat]);
         const btn = existing.getElement();
-        btn.className = clsParts.join(" ");
-        btn.innerHTML = html;
+        // Never overwrite btn.className — MapLibre relies on `maplibregl-marker`
+        // and `maplibregl-marker-anchor-center` to keep markers locked to [lng, lat].
+        btn.classList.add("bus-marker");
+        btn.classList.toggle("stale", Boolean(bus.isStale));
+        btn.classList.toggle("express", !bus.isStale && bus.serviceCategory === "express");
+        btn.classList.toggle("nonstop", !bus.isStale && bus.serviceCategory === "nonstop");
+        btn.classList.toggle("selected", isSelected);
+        if (btn.dataset.html !== html) {
+          btn.innerHTML = html;
+          btn.dataset.html = html;
+        }
         btn.style.zIndex = isSelected ? "25" : bus.isStale ? "5" : "12";
         btn.title = `${bus.serviceLabel} · ${bus.plate}`;
       } else {
@@ -434,6 +443,7 @@ export default function CorridorMap({
         btn.type = "button";
         btn.className = clsParts.join(" ");
         btn.innerHTML = html;
+        btn.dataset.html = html;
         btn.style.zIndex = isSelected ? "25" : bus.isStale ? "5" : "12";
         btn.setAttribute("aria-label", `${bus.serviceLabel} ${bus.plate}`);
         btn.addEventListener("click", (ev) => {

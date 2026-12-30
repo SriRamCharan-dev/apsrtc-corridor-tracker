@@ -99,6 +99,7 @@ app.get("/api/meta", (_req, res) => {
   res.json({
     meta: index.meta,
     stops: index.stops,
+    landmarks: index.landmarks || [],
     serviceTypes: index.serviceTypes,
     corridorLine: index.corridorLine,
     hiTechSpur: index.hiTechSpur || [],

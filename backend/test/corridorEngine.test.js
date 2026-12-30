@@ -3,7 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildCorridorResponse, ingestCorridorVehicles } from "../src/corridorEngine.js";
+import {
+  buildCorridorResponse,
+  ingestCorridorVehicles,
+  parseTripUpdates,
+} from "../src/corridorEngine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const index = JSON.parse(
@@ -299,4 +303,216 @@ test("accuracy v2: ETA range includes dwell & lag credit, jump guard drops >100 
   assert.ok(bus.dwellMins >= 2, `Expected Peddapuram major stop dwell >=2m, got ${bus.dwellMins}`);
   assert.ok(bus.lagCreditMins >= 1.4, `Expected ~1.5m lag credit, got ${bus.lagCreditMins}`);
   assert.equal(bus.leaveInMins, bus.etaLowMins - 3, "Expected conservative early-end countdown");
+});
+
+test("morning mode preserves negative Hi-Tech spur chainage, computes real ETA, and reports crossed city landmark", () => {
+  const nowSec = 1798543500;
+  const hiTechIdx = index.stops.findIndex((s) => s.id === "13121");
+  const hiTechTrip = Object.keys(index.trips).find(
+    (id) =>
+      index.trips[id][3] === "E" &&
+      (index.trips[id][1] === "EXP" || index.trips[id][1] === "PV") &&
+      index.trips[id][5].includes(hiTechIdx)
+  );
+  assert.ok(hiTechTrip, "Expected an eastbound trip serving Hi-Tech BS");
+
+  const rawTripUpdates = {
+    entity: [
+      {
+        id: "tu1",
+        tripUpdate: {
+          trip: { tripId: hiTechTrip },
+          stopTimeUpdate: [
+            {
+              stopId: "13121",
+              arrival: { delay: 480, time: String(nowSec + 600) },
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const tuMap = parseTripUpdates(rawTripUpdates, index.trips);
+  assert.equal(tuMap.get(hiTechTrip)?.delayMins, 8, "Expected 480s delay parsed as 8m");
+  assert.ok(tuMap.get(hiTechTrip)?.nextStopTimeLabel, "Expected IST nextStopTimeLabel");
+
+  // Eastbound bus between Shelton Hotel (-2.33 km) and Tadithota Jn (-1.78 km), speed 0 -> city fallback 20 km/h
+  const snap = ingestCorridorVehicles(
+    [
+      {
+        id: "m1",
+        vehicle: {
+          trip: { tripId: hiTechTrip },
+          position: { latitude: 16.9989, longitude: 81.7825, bearing: 260, speed: 0 },
+          timestamp: String(nowSec - 25),
+          vehicle: { licensePlate: "AP40Z0824" },
+        },
+      },
+    ],
+    index,
+    new Map(),
+    nowSec,
+    rawTripUpdates
+  );
+
+  assert.equal(snap.buses.length, 1);
+  const b = snap.buses[0];
+  assert.equal(b.direction, "eastbound");
+  assert.equal(b.positionBranch, "hitech");
+  assert.ok(b.corridorKm < -1.5 && b.corridorKm > -2.5, `Expected negative Hi-Tech spur km, got ${b.corridorKm}`);
+  assert.equal(b.effectiveSpeedKmh, 20, "Expected 20 km/h city fallback speed inside Rajahmundry");
+  assert.equal(b.positionContext?.landmark, "Shelton Hotel");
+  assert.equal(b.positionContext?.status, "crossed");
+  assert.ok(b.lastSeenTime, "Expected IST lastSeenTime");
+  assert.equal(b.scheduleDelayMins, 8);
+
+  const morningResp = buildCorridorResponse(
+    { ...snap, fetchedAt: nowSec * 1000, upstreamStatus: null, lastError: null },
+    index,
+    { mode: "morning", stopId: "13121", walkMins: 5 },
+    nowSec
+  );
+  assert.equal(morningResp.buses.length, 1);
+  const mb = morningResp.buses[0];
+  assert.ok(mb.distanceKm >= 1.8 && mb.distanceKm <= 2.4, `Expected ~2.1 km to Hi-Tech BS, got ${mb.distanceKm}`);
+  assert.ok(mb.etaLowMins >= 4 && mb.etaHighMins >= mb.etaLowMins, `Expected real non-zero ETA range, got ${mb.etaLowMins}-${mb.etaHighMins}`);
+  assert.match(mb.positionContext.summary, /Crossed Shelton Hotel/);
+
+  // A via-hitech bus sitting at RJY RTC Complex (where Morampudi main line also starts at 0.0)
+  // must stay on the Hi-Tech spur (-3.19 km) and show ~3.2 km / real ETA instead of 0-1m.
+  const complexHtSnap = ingestCorridorVehicles(
+    [
+      {
+        id: "m_complex_ht",
+        vehicle: {
+          trip: { tripId: hiTechTrip },
+          position: { latitude: 17.00106, longitude: 81.78955, bearing: 100, speed: 0 },
+          timestamp: String(nowSec - 15),
+          vehicle: { licensePlate: "AP40Z0825" },
+        },
+      },
+    ],
+    index,
+    new Map(),
+    nowSec
+  );
+  const complexHtResp = buildCorridorResponse(
+    { ...complexHtSnap, fetchedAt: nowSec * 1000, upstreamStatus: null, lastError: null },
+    index,
+    { mode: "morning", stopId: "13121", walkMins: 5 },
+    nowSec
+  );
+  assert.equal(complexHtResp.buses.length, 1);
+  const chb = complexHtResp.buses[0];
+  assert.equal(chb.positionBranch, "hitech");
+  assert.ok(chb.corridorKm <= -3.0, `Expected <= -3.0 km on Hi-Tech spur at RJY Complex, got ${chb.corridorKm}`);
+  assert.ok(chb.distanceKm >= 3.0 && chb.distanceKm <= 3.3, `Expected ~3.2 km to Hi-Tech BS, got ${chb.distanceKm}`);
+  assert.ok(chb.etaLowMins >= 8, `Expected real city ETA >= 8m, got ${chb.etaLowMins}-${chb.etaHighMins}m`);
+});
+
+test("Morampudi bypass trip is labeled Via Morampudi and does not claim to stop at Hi-Tech BS", () => {
+  const nowSec = 1798543500;
+  const hiTechIdx = index.stops.findIndex((s) => s.id === "13121");
+  const mpTrip = Object.keys(index.trips).find(
+    (id) =>
+      index.trips[id][3] === "E" &&
+      index.trips[id][1] === "PV" &&
+      !index.trips[id][5].includes(hiTechIdx)
+  );
+  assert.ok(mpTrip, "Expected an eastbound Pallevelugu trip bypassing Hi-Tech BS");
+
+  // Place bus directly on Morampudi Junction (16.99661, 81.802)
+  const snap = ingestCorridorVehicles(
+    [
+      {
+        id: "mp1",
+        vehicle: {
+          trip: { tripId: mpTrip },
+          position: { latitude: 16.99661, longitude: 81.802, bearing: 105, speed: 6 },
+          timestamp: String(nowSec - 20),
+          vehicle: { licensePlate: "AP29Z3900" },
+        },
+      },
+    ],
+    index,
+    new Map(),
+    nowSec
+  );
+  assert.equal(snap.buses.length, 1);
+  assert.equal(snap.buses[0].positionBranch, "morampudi");
+  assert.equal(snap.buses[0].routeVariant, "via-morampudi");
+  assert.equal(snap.buses[0].positionContext?.landmark, "Morampudi Jn");
+
+  const morningResp = buildCorridorResponse(
+    { ...snap, fetchedAt: nowSec * 1000, upstreamStatus: null, lastError: null },
+    index,
+    { mode: "morning", stopId: "13121", walkMins: 5 },
+    nowSec
+  );
+  assert.equal(morningResp.buses.length, 0, "Bus at Morampudi Jn (1.53 km) is already past Hi-Tech BS km 0");
+  assert.equal(morningResp.passedBuses.length, 1);
+  assert.equal(morningResp.passedBuses[0].boardingCheck?.stopsAtYou, "no");
+  assert.equal(morningResp.passedBuses[0].boardingCheck?.boardingLabel, "Via Morampudi");
+
+  // Also test when the Morampudi bypass bus is still sitting at RJY RTC Complex (km 0.00)
+  const snapComplex = ingestCorridorVehicles(
+    [
+      {
+        id: "mp2",
+        vehicle: {
+          trip: { tripId: mpTrip },
+          position: { latitude: 17.00106, longitude: 81.78955, bearing: 105, speed: 0 },
+          timestamp: String(nowSec - 10),
+          vehicle: { licensePlate: "AP29Z3901" },
+        },
+      },
+    ],
+    index,
+    new Map(),
+    nowSec
+  );
+  const complexResp = buildCorridorResponse(
+    { ...snapComplex, fetchedAt: nowSec * 1000, upstreamStatus: null, lastError: null },
+    index,
+    { mode: "morning", stopId: "13121", walkMins: 5 },
+    nowSec
+  );
+  assert.equal(complexResp.buses.length, 1);
+  assert.equal(complexResp.buses[0].routeVariant, "via-morampudi");
+  assert.equal(complexResp.buses[0].boardingCheck?.stopsAtYou, "no");
+  assert.equal(complexResp.buses[0].boardingCheck?.boardingLabel, "Via Morampudi");
+});
+
+test("unmatched r029 Rajahmundry city bus is included while NH-16 tn28 Tuni bus is excluded", () => {
+  const nowSec = 1798543500;
+  const snap = ingestCorridorVehicles(
+    [
+      {
+        id: "u_r029",
+        vehicle: {
+          trip: { routeId: "r029-kakinada-rajamahendravaram" },
+          position: { latitude: 17.01045, longitude: 81.7785, bearing: 0, speed: 0 }, // Devi Chowk
+          timestamp: String(nowSec - 30),
+          vehicle: { licensePlate: "AP39Z1234" },
+        },
+      },
+      {
+        id: "u_tn28",
+        vehicle: {
+          trip: { routeId: "tn28-rajamahendravaram-tuni" },
+          position: { latitude: 17.01045, longitude: 81.7785, bearing: 0, speed: 5 },
+          timestamp: String(nowSec - 30),
+          vehicle: { licensePlate: "AP39Z5678" },
+        },
+      },
+    ],
+    index,
+    new Map(),
+    nowSec
+  );
+  assert.equal(snap.buses.some((b) => b.plate === "AP39Z1234"), true, "Expected r029 bus at Devi Chowk kept");
+  assert.equal(snap.buses.some((b) => b.plate === "AP39Z5678"), false, "Expected tn28 NH-16 Tuni bus dropped");
+  const r029 = snap.buses.find((b) => b.plate === "AP39Z1234");
+  assert.equal(r029.positionContext?.landmark, "Devi Chowk");
 });

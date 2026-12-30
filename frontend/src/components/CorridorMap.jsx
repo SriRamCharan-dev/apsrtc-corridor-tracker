@@ -169,16 +169,26 @@ const BUS_PALETTES = {
     stripe: "#FFFBEB",
     glow: "rgba(253, 230, 138, 0.35)",
   },
+  searching: {
+    body: "#64748B",
+    side: "#334155",
+    roofTop: "#CBD5E1",
+    roofMid: "#94A3B8",
+    stripe: "#F8FAFC",
+    glow: "rgba(226, 232, 240, 0.2)",
+  },
 };
 
 function create3DBusSvg(bus) {
-  const paletteKey = bus.isStale
-    ? "stale"
-    : bus.boardingCheck?.stopsAtYou === "no" || bus.serviceCategory === "nonstop" || !bus.tripMatched
-      ? "nonstop"
-      : bus.boardingCheck?.stopsAtYou === "maybe" || bus.serviceCategory === "express"
-        ? "express"
-        : "gate";
+  const paletteKey = bus.isSearching
+    ? "searching"
+    : bus.isStale
+      ? "stale"
+      : bus.boardingCheck?.stopsAtYou === "no" || bus.serviceCategory === "nonstop" || !bus.tripMatched
+        ? "nonstop"
+        : bus.boardingCheck?.stopsAtYou === "maybe" || bus.serviceCategory === "express"
+          ? "express"
+          : "gate";
   const p = BUS_PALETTES[paletteKey];
   const uid = escapeHtml(String(bus.id || "b").replace(/[^a-zA-Z0-9_-]/g, ""));
   const rotation =
@@ -257,6 +267,7 @@ export default function CorridorMap({
   meta,
   data,
   buses,
+  searchingBuses = [],
   selectedBusId,
   onSelectBus,
   pickMode,
@@ -265,10 +276,12 @@ export default function CorridorMap({
   mapExpanded,
   onToggleExpand,
 }) {
+  const paneRef = useRef(null);
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const busMarkersRef = useRef(new Map());
   const stopMarkersRef = useRef([]);
+  const landmarkMarkersRef = useRef([]);
   const pinMarkersRef = useRef({ boarding: null, dest: null });
   const hasFittedRef = useRef(false);
   const pickModeRef = useRef(pickMode);
@@ -307,15 +320,23 @@ export default function CorridorMap({
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
+    const syncZoomClass = () => {
+      if (paneRef.current) {
+        paneRef.current.classList.toggle("zoom-city-labels", map.getZoom() >= 12.2);
+      }
+    };
+
     const syncCorridorOnStyle = () => {
       const src = ensureCorridorLayers(map);
       if (src && metaRef.current?.corridorLine?.length) {
         src.setData(buildCorridorGeoJson(metaRef.current));
       }
+      syncZoomClass();
     };
 
     map.on("style.load", syncCorridorOnStyle);
     map.on("load", syncCorridorOnStyle);
+    map.on("zoom", syncZoomClass);
 
     map.on("error", (ev) => {
       const msg = ev?.error?.message || "";
@@ -345,6 +366,8 @@ export default function CorridorMap({
       busMarkersRef.current.clear();
       stopMarkersRef.current.forEach((m) => m.remove());
       stopMarkersRef.current = [];
+      landmarkMarkersRef.current.forEach((m) => m.remove());
+      landmarkMarkersRef.current = [];
       pinMarkersRef.current.boarding?.remove();
       pinMarkersRef.current.dest?.remove();
       map.remove();
@@ -360,7 +383,7 @@ export default function CorridorMap({
     return () => clearTimeout(t);
   }, [mapExpanded]);
 
-  // Render static ADB Road corridor polyline + Hi-Tech spur + stops once meta arrives
+  // Render static ADB Road corridor polyline + Hi-Tech spur + stops + zoom-gated micro-landmarks
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !meta?.corridorLine?.length) return;
@@ -374,9 +397,14 @@ export default function CorridorMap({
       // Draw static corridor landmark stops
       stopMarkersRef.current.forEach((m) => m.remove());
       stopMarkersRef.current = [];
+      const labeledCoords = [];
       for (const s of meta.stops || []) {
         if (!KEY_LABEL_STOPS.has(s.id)) continue;
-        if (s.id === data?.boardingStop?.id || s.id === data?.destinationStop?.id) continue;
+        if (s.id === data?.boardingStop?.id || s.id === data?.destinationStop?.id) {
+          labeledCoords.push([s.lat, s.lng]);
+          continue;
+        }
+        labeledCoords.push([s.lat, s.lng]);
         const el = document.createElement("div");
         el.className = "stop-marker";
         el.innerHTML = `<div class="stop-marker-dot"></div><div class="stop-marker-label">${escapeHtml(s.shortName)}</div>`;
@@ -385,10 +413,43 @@ export default function CorridorMap({
           .addTo(map);
         stopMarkersRef.current.push(marker);
       }
+      if (data?.boardingStop) labeledCoords.push([data.boardingStop.lat, data.boardingStop.lng]);
+      if (data?.destinationStop) labeledCoords.push([data.destinationStop.lat, data.destinationStop.lng]);
+
+      // Draw city & corridor micro-landmarks revealed when zoomed in (zoom >= 12.2)
+      landmarkMarkersRef.current.forEach((m) => m.remove());
+      landmarkMarkersRef.current = [];
+      const MICRO_PLACEMENT = {
+        "lm-kambala": { anchor: "right", offset: [-4, -4] },
+        "lm-devi-chowk": { anchor: "left", offset: [6, 8] },
+        "lm-yjunction": { anchor: "left", offset: [8, 2] },
+      };
+      for (const lm of meta.landmarks || []) {
+        if (lm.id === "lm-rjy-mp") continue;
+        const overlapsPrimary = labeledCoords.some(
+          ([lat, lng]) => Math.abs(lat - lm.lat) < 0.0009 && Math.abs(lng - lm.lng) < 0.0009
+        );
+        if (overlapsPrimary) continue;
+        const el = document.createElement("div");
+        el.className = "landmark-micro";
+        el.innerHTML = `<span class="landmark-micro-dot"></span><span class="landmark-micro-label">${escapeHtml(lm.shortName)}</span>`;
+        const placement = MICRO_PLACEMENT[lm.id] || { anchor: "center", offset: [0, 0] };
+        const marker = new maplibregl.Marker({
+          element: el,
+          anchor: placement.anchor,
+          offset: placement.offset,
+        })
+          .setLngLat([lm.lng, lm.lat])
+          .addTo(map);
+        landmarkMarkersRef.current.push(marker);
+      }
 
       if (!hasFittedRef.current) {
         hasFittedRef.current = true;
         map.fitBounds(CORRIDOR_BOUNDS, { padding: window.innerWidth < 640 ? 26 : 44, duration: 0 });
+      }
+      if (paneRef.current) {
+        paneRef.current.classList.toggle("zoom-city-labels", map.getZoom() >= 12.2);
       }
     };
 
@@ -397,7 +458,7 @@ export default function CorridorMap({
     } else {
       map.once("style.load", drawCorridor);
     }
-  }, [meta, data?.boardingStop?.id, data?.destinationStop?.id]);
+  }, [meta, data?.boardingStop, data?.destinationStop]);
 
   // Render Boarding & Destination pins cleanly anchored above the road
   useEffect(() => {
@@ -432,27 +493,40 @@ export default function CorridorMap({
     }
   }, [data?.boardingStop, data?.destinationStop]);
 
-  // Sync live bus markers without tearing down unchanged ones
+  // Sync live + last-known ghost bus markers without tearing down unchanged ones
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const seen = new Set();
+    const combinedBuses = [
+      ...buses,
+      ...searchingBuses.filter((sb) => !buses.some((b) => b.id === sb.id)),
+    ];
 
-    for (const bus of buses) {
+    for (const bus of combinedBuses) {
       seen.add(bus.id);
       const isSelected = bus.id === selectedBusId;
       const clsParts = ["bus-marker"];
-      if (bus.isStale) clsParts.push("stale");
+      if (bus.isSearching) clsParts.push("searching");
+      else if (bus.isStale) clsParts.push("stale");
       else if (bus.serviceCategory === "express") clsParts.push("express");
       else if (bus.serviceCategory === "nonstop") clsParts.push("nonstop");
       if (isSelected) clsParts.push("selected");
 
-      const etaTag =
-        typeof bus.etaMins === "number" ? formatEtaRange(bus, { compact: true }) : "";
+      const etaTag = bus.isSearching
+        ? "GPS?"
+        : typeof bus.etaMins === "number"
+          ? formatEtaRange(bus, { compact: true })
+          : "";
 
       const html = `${etaTag ? `<span class="bus-marker-eta">${etaTag}</span>` : ""}${create3DBusSvg(
         bus
       )}`;
+      const titleText = bus.isSearching
+        ? `${bus.plate} · Last seen ${bus.positionContext?.shortSummary || ""}${
+            bus.lastSeenTime ? ` · ${bus.lastSeenTime}` : ""
+          }`
+        : `${bus.serviceLabel} · ${bus.plate}`;
 
       const existing = busMarkersRef.current.get(bus.id);
       if (existing) {
@@ -461,24 +535,32 @@ export default function CorridorMap({
         // Never overwrite btn.className — MapLibre relies on `maplibregl-marker`
         // and `maplibregl-marker-anchor-center` to keep markers locked to [lng, lat].
         btn.classList.add("bus-marker");
-        btn.classList.toggle("stale", Boolean(bus.isStale));
-        btn.classList.toggle("express", !bus.isStale && bus.serviceCategory === "express");
-        btn.classList.toggle("nonstop", !bus.isStale && bus.serviceCategory === "nonstop");
+        btn.classList.toggle("searching", Boolean(bus.isSearching));
+        btn.classList.toggle("stale", !bus.isSearching && Boolean(bus.isStale));
+        btn.classList.toggle(
+          "express",
+          !bus.isSearching && !bus.isStale && bus.serviceCategory === "express"
+        );
+        btn.classList.toggle(
+          "nonstop",
+          !bus.isSearching && !bus.isStale && bus.serviceCategory === "nonstop"
+        );
         btn.classList.toggle("selected", isSelected);
         if (btn.dataset.html !== html) {
           btn.innerHTML = html;
           btn.dataset.html = html;
         }
-        btn.style.zIndex = isSelected ? "25" : bus.isStale ? "5" : "12";
-        btn.title = `${bus.serviceLabel} · ${bus.plate}`;
+        btn.style.zIndex = isSelected ? "25" : bus.isSearching ? "3" : bus.isStale ? "5" : "12";
+        btn.title = titleText;
       } else {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = clsParts.join(" ");
         btn.innerHTML = html;
         btn.dataset.html = html;
-        btn.style.zIndex = isSelected ? "25" : bus.isStale ? "5" : "12";
-        btn.setAttribute("aria-label", `${bus.serviceLabel} ${bus.plate}`);
+        btn.style.zIndex = isSelected ? "25" : bus.isSearching ? "3" : bus.isStale ? "5" : "12";
+        btn.title = titleText;
+        btn.setAttribute("aria-label", titleText);
         btn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           onSelectBus(bus);
@@ -496,16 +578,18 @@ export default function CorridorMap({
         busMarkersRef.current.delete(id);
       }
     }
-  }, [buses, selectedBusId, onSelectBus]);
+  }, [buses, searchingBuses, selectedBusId, onSelectBus]);
 
-  // Gently pan to selected bus
+  // Gently pan to selected bus (live or searching last-known pin)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !selectedBusId) return;
-    const hit = buses.find((b) => b.id === selectedBusId);
+    const hit =
+      buses.find((b) => b.id === selectedBusId) ||
+      searchingBuses.find((b) => b.id === selectedBusId);
     if (!hit) return;
-    map.easeTo({ center: [hit.lng, hit.lat], zoom: Math.max(map.getZoom(), 11.8), duration: 480 });
-  }, [selectedBusId, buses]);
+    map.easeTo({ center: [hit.lng, hit.lat], zoom: Math.max(map.getZoom(), 12.6), duration: 480 });
+  }, [selectedBusId, buses, searchingBuses]);
 
   const handleFitCorridor = () => {
     mapRef.current?.fitBounds(CORRIDOR_BOUNDS, {
@@ -516,6 +600,14 @@ export default function CorridorMap({
 
   const handleFocusBoarding = () => {
     if (!data?.boardingStop || !mapRef.current) return;
+    if (data.boardingStop.id === "13121") {
+      mapRef.current.flyTo({
+        center: [81.783, 17.006],
+        zoom: 13.4,
+        duration: 550,
+      });
+      return;
+    }
     mapRef.current.flyTo({
       center: [data.boardingStop.lng, data.boardingStop.lat],
       zoom: 12.6,
@@ -524,7 +616,11 @@ export default function CorridorMap({
   };
 
   return (
-    <section className={`map-pane ${mapExpanded ? "expanded" : ""}`} aria-label="Live ADB Road bus map">
+    <section
+      ref={paneRef}
+      className={`map-pane ${mapExpanded ? "expanded" : ""}`}
+      aria-label="Live ADB Road bus map"
+    >
       <div ref={containerRef} className="map-canvas" />
 
       {pickMode ? (
@@ -583,7 +679,7 @@ export default function CorridorMap({
           <i className="legend-swatch nonstop" /> Non-stop / Check
         </span>
         <span className="legend-item">
-          <i className="legend-swatch stale" /> Old GPS (&gt;6m)
+          <i className="legend-swatch stale" /> Old / Last seen
         </span>
       </div>
     </section>

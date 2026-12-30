@@ -12,6 +12,7 @@ export default function handler(req, res) {
     return res.status(200).json({
       meta: index.meta,
       stops: index.stops,
+      landmarks: index.landmarks || [],
       serviceTypes: index.serviceTypes,
       corridorLine: index.corridorLine,
       hiTechSpur: index.hiTechSpur || [],

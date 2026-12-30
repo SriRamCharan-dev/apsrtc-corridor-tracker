@@ -21,7 +21,7 @@ export function planCommute(data, buses, now, classTime) {
         ["FULL","NOT_ACCEPTING_PASSENGERS"].includes(bus.occupancy?.status)) continue;
     const board = issued + bus.etaLowMins * minute;
     const leave = board - data.walkMins * minute;
-    const atStand = !evening && data.boardingStop.km === 0 && bus.corridorKm === 0 &&
+    const atStand = !evening && data.boardingStop.km === 0 && Math.abs(bus.corridorKm) <= 0.2 &&
       bus.etaLowMins === 0 && bus.speedKmh != null && bus.speedKmh < 5;
     const passed = evening ? bus.corridorKm < data.boardingStop.km : bus.corridorKm > data.boardingStop.km;
     if (!atStand && (leave < now || passed)) continue;

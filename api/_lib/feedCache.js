@@ -9,6 +9,9 @@ const DEFAULT_VEHICLES_URL =
 const DEFAULT_STATUS_URL =
   process.env.UPSTREAM_STATUS_URL ||
   "https://maps.reclaim.city/apsrtc/rt/status.json";
+const DEFAULT_TRIP_UPDATES_URL =
+  process.env.UPSTREAM_TRIP_UPDATES_URL ||
+  "https://maps.reclaim.city/apsrtc/rt/trip_updates.json";
 
 export const CACHE_TTL_MS = Number(process.env.POLL_INTERVAL_MS || 15000);
 const FETCH_TIMEOUT_MS = 9000;
@@ -44,7 +47,7 @@ function getGlobalState() {
   return globalThis.__apsrtcServerlessState;
 }
 
-/** Load the 33 KB static ADB Road corridor index once per warm container. */
+/** Load the ~41 KB static ADB Road corridor index once per warm container. */
 export function getCorridorIndex() {
   const state = getGlobalState();
   if (state.index) return state.index;
@@ -110,9 +113,10 @@ export async function getCorridorSnapshot({ force = false } = {}) {
 
   state.inFlight = (async () => {
     try {
-      const [vehiclesData, statusData] = await Promise.all([
+      const [vehiclesData, statusData, tripUpdatesData] = await Promise.all([
         fetchJson(DEFAULT_VEHICLES_URL),
         fetchJson(DEFAULT_STATUS_URL).catch(() => null),
+        fetchJson(DEFAULT_TRIP_UPDATES_URL).catch(() => null),
       ]);
 
       const nowSec = Date.now() / 1000;
@@ -121,7 +125,8 @@ export async function getCorridorSnapshot({ force = false } = {}) {
         entities,
         index,
         state.historyMap,
-        nowSec
+        nowSec,
+        tripUpdatesData
       );
 
       state.pollCount += 1;

@@ -4,8 +4,10 @@ import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Clock, Navigation, Users } from "lucide-react";
 import {
   formatAge,
+  formatDelayBadge,
   formatEtaRange,
   formatLeaveHeadline,
+  formatPositionLine,
   getFreshnessBadgeInfo,
   getGateBadgeInfo,
   getOccupancyBars,
@@ -33,31 +35,39 @@ function OccupancyMeter({ occupancy, compact = false }) {
 function BusRow({ bus, selected, onSelect }) {
   const gateBadge = getGateBadgeInfo(bus);
   const freshBadge = getFreshnessBadgeInfo(bus);
-  const leaveClass = bus.isStale
+  const delayBadge = formatDelayBadge(bus.scheduleDelayMins);
+  const posLine = formatPositionLine(bus, { includeNext: true });
+  const leaveClass = bus.isSearching
     ? "stale"
-    : bus.boardingCheck?.stopsAtYou === "no"
-      ? "skip"
-      : bus.leaveInMins <= 2 && bus.leaveInMins >= -1
-        ? "now"
-        : bus.leaveInMins < -1
-          ? "tight"
-          : "";
-  const leaveText = bus.isStale
-    ? "Old GPS"
-    : bus.boardingCheck?.stopsAtYou === "no"
-      ? "Passing by"
-      : bus.etaMins === 0
-        ? "Arriving now"
-        : bus.leaveInMins > 0
-          ? `Leave in ${bus.leaveInMins}m`
-          : bus.leaveInMins >= -1
-            ? "Leave now"
-            : "Too tight";
+    : bus.isStale
+      ? "stale"
+      : bus.boardingCheck?.stopsAtYou === "no"
+        ? "skip"
+        : bus.leaveInMins <= 2 && bus.leaveInMins >= -1
+          ? "now"
+          : bus.leaveInMins < -1
+            ? "tight"
+            : "";
+  const leaveText = bus.isSearching
+    ? "Looking for GPS"
+    : bus.isStale
+      ? "Old GPS"
+      : bus.boardingCheck?.boardingLabel === "Via Morampudi"
+        ? "Skips Hi-Tech"
+        : bus.boardingCheck?.stopsAtYou === "no"
+          ? "Passing by"
+          : bus.etaMins === 0
+            ? "Arriving now"
+            : bus.leaveInMins > 0
+              ? `Leave in ${bus.leaveInMins}m`
+              : bus.leaveInMins >= -1
+                ? "Leave now"
+                : "Too tight";
 
   return (
     <button
       type="button"
-      className={`bus-card ${bus.isStale ? "stale" : ""} ${
+      className={`bus-card ${bus.isStale ? "stale" : ""} ${bus.isSearching ? "searching-card" : ""} ${
         bus.boardingCheck?.stopsAtYou === "no" ? "nonstop-card" : ""
       } ${selected ? "selected" : ""}`}
       onClick={() => onSelect(bus)}
@@ -73,6 +83,14 @@ function BusRow({ bus, selected, onSelect }) {
             <span className={`badge ${freshBadge.cls}`} title="APSRTC normally reports GPS every 1.5–3 min">
               {freshBadge.label}
             </span>
+            {delayBadge && (
+              <span className={`badge ${delayBadge.cls}`} title="From live APSRTC trip updates feed">
+                {delayBadge.label}
+              </span>
+            )}
+          </div>
+          <div className="bus-pos-line" title={posLine}>
+            {posLine}
           </div>
           {bus.boardingCheck?.destLabel && (
             <div className="bus-dest-line">{bus.boardingCheck.destLabel}</div>
@@ -80,7 +98,7 @@ function BusRow({ bus, selected, onSelect }) {
         </div>
         <div className="bus-eta-box">
           <div className="bus-eta-main">
-            {formatEtaRange(bus, { compact: true })}
+            {bus.isSearching ? "—" : formatEtaRange(bus, { compact: true })}
           </div>
           <div className={`bus-eta-sub ${leaveClass}`}>{leaveText}</div>
         </div>
@@ -89,7 +107,7 @@ function BusRow({ bus, selected, onSelect }) {
       <div className="bus-card-bottom">
         <span className="bus-location">
           <Navigation size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-          {bus.nearestStop ? `${bus.nearestStop.name} · ${bus.distanceKm} km` : `${bus.distanceKm} km`}
+          {bus.distanceKm} km away{bus.isSearching ? " (last seen)" : ""}
         </span>
         <OccupancyMeter occupancy={bus.occupancy} compact />
         <span className="mono" style={{ fontSize: 11 }}>
@@ -104,6 +122,7 @@ function BusRow({ bus, selected, onSelect }) {
 export default function BusCardList({
   data, now, classTime, currentTrip,
   buses,
+  searchingBuses = [],
   filter,
   onFilterChange,
   selectedBusId,
@@ -115,11 +134,13 @@ export default function BusCardList({
   error,
 }) {
   const [showPassed, setShowPassed] = useState(false);
-  const [showOldSignal, setShowOldSignal] = useState(false);
+  const [showOldSignal, setShowOldSignal] = useState(null);
 
   const walkMins = data?.walkMins ?? 5;
   const activeBuses = buses.filter((b) => !b.isStale);
   const oldSignalBuses = buses.filter((b) => b.isStale);
+  const lastKnownList = [...oldSignalBuses, ...searchingBuses];
+  const lastKnownExpanded = showOldSignal ?? (activeBuses.length === 0 && lastKnownList.length > 0);
 
   // When showing all buses, reuse the backend's exact recommendation (includes the 15m Hi-Tech BS preference rule)
   const heroBus =
@@ -145,21 +166,35 @@ export default function BusCardList({
 
   const heroHeadline = formatLeaveHeadline(heroBus, walkMins);
   const heroFresh = heroBus ? getFreshnessBadgeInfo(heroBus) : null;
+  const heroDelay = heroBus ? formatDelayBadge(heroBus.scheduleDelayMins) : null;
+  const heroPosLine = heroBus ? formatPositionLine(heroBus, { includeNext: true }) : "";
   const passedBuses = data?.passedBuses || [];
   const isMorning = data?.mode !== "evening";
 
-  // Explain calmly if any non-stop or old-GPS buses sit closer than the recommended bus
+  // Explain calmly if any non-stop or Morampudi-bypass buses sit closer than the recommended bus
   const closerNonStops = heroBus
     ? activeBuses.filter(
         (b) =>
           b.id !== heroBus.id &&
           b.boardingCheck?.stopsAtYou === "no" &&
+          b.boardingCheck?.boardingLabel !== "Via Morampudi" &&
+          b.etaMins <= heroBus.etaMins
+      )
+    : [];
+  const closerMorampudi = heroBus
+    ? activeBuses.filter(
+        (b) =>
+          b.id !== heroBus.id &&
+          b.boardingCheck?.boardingLabel === "Via Morampudi" &&
           b.etaMins <= heroBus.etaMins
       )
     : [];
   const stopsHereCount = activeBuses.filter((b) => b.boardingCheck?.stopsAtYou === "yes").length;
   const mayStopCount = activeBuses.filter((b) => b.boardingCheck?.stopsAtYou === "maybe").length;
   const nonStopCount = activeBuses.filter((b) => b.boardingCheck?.stopsAtYou === "no").length;
+  const morampudiCount = activeBuses.filter(
+    (b) => b.boardingCheck?.boardingLabel === "Via Morampudi"
+  ).length;
 
   return (
     <aside className="panel" aria-label="Approaching buses">
@@ -186,10 +221,10 @@ export default function BusCardList({
             <span>{walkMins} min walk</span>
             <span>·</span>
             <span>{activeBuses.length} active</span>
-            {oldSignalBuses.length > 0 && (
+            {lastKnownList.length > 0 && (
               <>
                 <span>·</span>
-                <span style={{ color: "var(--warn)" }}>{oldSignalBuses.length} old GPS</span>
+                <span style={{ color: "var(--warn)" }}>{lastKnownList.length} last seen</span>
               </>
             )}
           </div>
@@ -274,12 +309,19 @@ export default function BusCardList({
             <span className="hero-plate">{heroBus.plate}</span>
           </div>
 
+          <div className="hero-pos-line">{heroPosLine}</div>
+
           <div className="reality-strip">
             <span className={`badge ${getGateBadgeInfo(heroBus).cls}`}>
               {getGateBadgeInfo(heroBus).label}
             </span>
             {heroBus.boardingCheck?.destLabel && (
               <span className="badge badge-dest">{heroBus.boardingCheck.destLabel}</span>
+            )}
+            {heroDelay && (
+              <span className={`badge ${heroDelay.cls}`} title="From live APSRTC trip updates feed">
+                {heroDelay.label}
+              </span>
             )}
           </div>
 
@@ -288,6 +330,14 @@ export default function BusCardList({
               Skipping closer: {closerNonStops.length} non-stop{" "}
               {closerNonStops.length === 1 ? "bus" : "buses"} ({closerNonStops[0].serviceLabel},{" "}
               {formatEtaRange(closerNonStops[0], { compact: true })} away) — likely won&apos;t stop here.
+            </div>
+          )}
+
+          {closerMorampudi.length > 0 && (
+            <div className="reality-note">
+              Bypassing Hi-Tech BS: {closerMorampudi.length}{" "}
+              {closerMorampudi.length === 1 ? "bus" : "buses"} ({closerMorampudi[0].serviceLabel},{" "}
+              {closerMorampudi[0].plate}) going via Morampudi Jn instead.
             </div>
           )}
 
@@ -313,7 +363,13 @@ export default function BusCardList({
               <div className="metric-label">Occupancy</div>
               <OccupancyMeter occupancy={heroBus.occupancy} />
               <div className="metric-sub">
-                {heroBus.nearestStop ? `Near ${heroBus.nearestStop.name}` : "On ADB Road"}
+                {heroBus.nextStopUpdate?.nextStopTimeLabel
+                  ? `Sched. stop ${heroBus.nextStopUpdate.nextStopTimeLabel}`
+                  : heroBus.lastSeenTime
+                    ? `GPS at ${heroBus.lastSeenTime}`
+                    : heroBus.nearestStop
+                      ? `Near ${heroBus.nearestStop.name}`
+                      : "On ADB Road"}
               </div>
             </div>
           </div>
@@ -340,11 +396,16 @@ export default function BusCardList({
             {isMorning ? "Eastbound · Morning Leg" : "Westbound · Evening Leg"}
           </div>
           <h2 className="hero-countdown" style={{ fontSize: 23, marginTop: 8 }}>
-            No buses coming right now
+            {searchingBuses.length > 0 ? "Looking for live GPS" : "No buses coming right now"}
           </h2>
           <p className="metric-sub" style={{ marginTop: 8, lineHeight: 1.5 }}>
-            No active {isMorning ? "eastbound" : "westbound"} buses match this filter before{" "}
-            {data?.boardingStop?.shortName || "your stop"}. Switch to &ldquo;All coming&rdquo; to see everything on ADB Road.
+            {searchingBuses.length > 0
+              ? `Keeping ${searchingBuses.length} last-known ${
+                  searchingBuses.length === 1 ? "bus position" : "bus positions"
+                } below while waiting for a fresh GPS ping.`
+              : `No active ${isMorning ? "eastbound" : "westbound"} buses match this filter before ${
+                  data?.boardingStop?.shortName || "your stop"
+                }. Switch to "All coming" to see everything on ADB Road.`}
           </p>
         </div>
       )}
@@ -356,7 +417,9 @@ export default function BusCardList({
           <span>·</span>
           <span><strong>{mayStopCount}</strong> may stop</span>
           <span>·</span>
-          <span><strong>{nonStopCount}</strong> non-stop</span>
+          <span>
+            <strong>{nonStopCount}</strong> {morampudiCount > 0 ? "skip/bypass" : "non-stop"}
+          </span>
         </div>
       )}
 
@@ -404,31 +467,31 @@ export default function BusCardList({
       ) : (
         <div className="empty-state">
           <strong>No active matching buses</strong>
-          We scan all ~6,000+ statewide APSRTC buses every 15s. Try &ldquo;All coming&rdquo; or check the older GPS pings below.
+          We scan all ~6,000+ statewide APSRTC buses every 15s. Try &ldquo;All coming&rdquo; or check the last-known positions below.
         </div>
       )}
 
-      {/* Collapsible Old GPS Signal (>6 min) so genuinely frozen pins never confuse the active queue */}
-      {oldSignalBuses.length > 0 && (
+      {/* Collapsible Last-Known & Old GPS Signal (>6 min or temporarily missing from live feed) */}
+      {lastKnownList.length > 0 && (
         <div>
           <button
             type="button"
             className="passed-toggle"
-            onClick={() => setShowOldSignal((v) => !v)}
-            aria-expanded={showOldSignal}
+            onClick={() => setShowOldSignal(!lastKnownExpanded)}
+            aria-expanded={lastKnownExpanded}
           >
-            <span>No recent GPS (&gt;6m) · {oldSignalBuses.length}</span>
-            {showOldSignal ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            <span>Last known · Looking for GPS ({lastKnownList.length})</span>
+            {lastKnownExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           </button>
-          {showOldSignal && (
+          {lastKnownExpanded && (
             <>
               <div className="stale-section-note">
-                These buses haven&apos;t sent a GPS ping in over 6 minutes — they may already have passed or ended their trip.
+                Keeps the last place each bus crossed (with IST time) while waiting for a fresh GPS ping — buses silent &gt;6m may already have passed or ended their trip.
               </div>
               <div className="bus-list" style={{ marginTop: 6 }}>
-                {oldSignalBuses.map((bus) => (
+                {lastKnownList.map((bus) => (
                   <BusRow
-                    key={bus.id}
+                    key={bus.isSearching ? `search-${bus.key || bus.id}` : bus.id}
                     bus={bus}
                     selected={selectedBusId === bus.id}
                     onSelect={onSelectBus}
@@ -469,7 +532,10 @@ export default function BusCardList({
                         <span className="bus-type-text">{bus.serviceLabel}</span>
                       </div>
                       <span className="metric-sub">
-                        Passed {bus.distanceKm} km past {data?.boardingStop?.shortName} · GPS{" "}
+                        {bus.positionContext?.shortSummary
+                          ? `${bus.positionContext.shortSummary}${bus.lastSeenTime ? ` · ${bus.lastSeenTime}` : ""}`
+                          : `Passed ${bus.distanceKm} km past ${data?.boardingStop?.shortName}`}
+                        {" · GPS "}
                         {formatAge(bus.ageSeconds)}
                       </span>
                     </div>

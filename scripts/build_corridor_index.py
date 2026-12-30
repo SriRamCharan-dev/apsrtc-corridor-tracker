@@ -59,6 +59,33 @@ CANONICAL_STOPS = [
     {"id": "6161", "name": "Kakinada", "shortName": "Kakinada", "lat": 16.96574, "lng": 82.23951, "isPreset": True},
 ]
 
+# Verified GTFS + OSM landmarks across Hi-Tech spur, Morampudi bypass, and ADB Road main line
+LANDMARKS = [
+    {"id": "lm-rjy-ht", "name": "RJY RTC Complex", "shortName": "RJY Complex", "lat": 17.00089, "lng": 81.78957, "km": -3.19, "branch": "hitech"},
+    {"id": "lm-shelton", "name": "Shelton Hotel", "shortName": "Shelton Hotel", "lat": 16.99942, "lng": 81.78479, "km": -2.33, "branch": "hitech"},
+    {"id": "lm-tadithota", "name": "Tadithota Junction", "shortName": "Tadithota Jn", "lat": 16.99863, "lng": 81.77984, "km": -1.78, "branch": "hitech"},
+    {"id": "lm-devi-chowk", "name": "Devi Chowk", "shortName": "Devi Chowk", "lat": 17.01045, "lng": 81.7785, "km": -0.36, "branch": "hitech"},
+    {"id": "lm-kambala", "name": "Kambala Cheruvu", "shortName": "Kambala Cheruvu", "lat": 17.01131, "lng": 81.77824, "km": -0.26, "branch": "hitech"},
+    {"id": "lm-hitech", "name": "Rjy Hi-Tech Bus Stand", "shortName": "Hi-Tech BS", "lat": 17.01251, "lng": 81.78031, "km": 0, "branch": "hitech"},
+    {"id": "lm-yjunction", "name": "Y-Junction", "shortName": "Y-Junction", "lat": 17.01266, "lng": 81.78171, "km": 0.35, "branch": "hitech"},
+    {"id": "lm-rjy-mp", "name": "RJY RTC Complex", "shortName": "RJY Complex", "lat": 17.00106, "lng": 81.78955, "km": 0, "branch": "morampudi"},
+    {"id": "lm-morampudi", "name": "Morampudi Junction", "shortName": "Morampudi Jn", "lat": 16.99661, "lng": 81.802, "km": 1.53, "branch": "morampudi"},
+    {"id": "lm-lalacheruvu", "name": "Lalacheruvu", "shortName": "Lalacheruvu", "lat": 17.02631, "lng": 81.80646, "km": 5.92, "branch": "main"},
+    {"id": "lm-diwancheruvu", "name": "Diwancheruvu", "shortName": "Diwancheruvu", "lat": 17.04632, "lng": 81.84385, "km": 10.86, "branch": "main"},
+    {"id": "lm-gsl", "name": "GSL Medical College", "shortName": "GSL College", "lat": 17.06685, "lng": 81.88266, "km": 15.61, "branch": "main"},
+    {"id": "lm-rajanagaram", "name": "Rajanagaram", "shortName": "Rajanagaram", "lat": 17.07918, "lng": 81.8967, "km": 18.31, "branch": "main"},
+    {"id": "lm-vadisaleru", "name": "Vadisaleru", "shortName": "Vadisaleru", "lat": 17.07797, "lng": 81.94648, "km": 24.23, "branch": "main"},
+    {"id": "lm-rangampeta", "name": "Rangampeta", "shortName": "Rangampeta", "lat": 17.08965, "lng": 81.9859, "km": 28.8, "branch": "main"},
+    {"id": "lm-ramesampeta", "name": "Kotapadu Ramesampeta", "shortName": "Ramesampeta", "lat": 17.08465, "lng": 82.04898, "km": 35.94, "branch": "main"},
+    {"id": "lm-pragati", "name": "Pragati Engg. College Gate (Surampalem)", "shortName": "Pragati Gate", "lat": 17.08498, "lng": 82.05488, "km": 36.57, "branch": "main"},
+    {"id": "lm-puttagodugula", "name": "Puttagodugula Factory", "shortName": "Puttagodugula", "lat": 17.08198, "lng": 82.08682, "km": 41, "branch": "main"},
+    {"id": "lm-peddapuram", "name": "Peddapuram", "shortName": "Peddapuram", "lat": 17.0753, "lng": 82.14341, "km": 47.76, "branch": "main"},
+    {"id": "lm-samarlakota", "name": "Samarlakota", "shortName": "Samarlakota", "lat": 17.04604, "lng": 82.16825, "km": 52.33, "branch": "main"},
+    {"id": "lm-adb-jn", "name": "ADB Road Junction", "shortName": "ADB Road Jn", "lat": 17.03356, "lng": 82.18507, "km": 55.43, "branch": "main"},
+    {"id": "lm-vkr-puram", "name": "V K R Puram", "shortName": "VKR Puram", "lat": 17.01174, "lng": 82.19535, "km": 58.09, "branch": "main"},
+    {"id": "lm-kakinada", "name": "Kakinada", "shortName": "Kakinada", "lat": 16.96574, "lng": 82.23951, "km": 68.46, "branch": "main"},
+]
+
 # Also map duplicate GTFS stop IDs for canonical lookup
 STOP_ID_ALIASES = {
     "5161": "13121",      # Ht Bus Stand Rajahmundry -> Rjy Hi-Tech Bus Stand
@@ -347,6 +374,7 @@ def build_index(zip_path, output_path):
                 "OTH": {"label": "Other", "category": "express", "stopsAtGate": "limited"},
             },
             "stops": stops_out,
+            "landmarks": LANDMARKS,
             "corridorLine": corridor_line,
             "hiTechSpur": hi_tech_spur,
             "routes": routes_out,

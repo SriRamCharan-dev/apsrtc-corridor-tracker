@@ -2,6 +2,7 @@ import { ingestCorridorVehicles } from "./corridorEngine.js";
 
 const DEFAULT_VEHICLES_URL = "https://maps.reclaim.city/apsrtc/rt/vehicle_positions.json";
 const DEFAULT_STATUS_URL = "https://maps.reclaim.city/apsrtc/rt/status.json";
+const DEFAULT_TRIP_UPDATES_URL = "https://maps.reclaim.city/apsrtc/rt/trip_updates.json";
 const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS || 15000);
 const FETCH_TIMEOUT_MS = 12000;
 
@@ -10,6 +11,7 @@ export class CorridorPoller {
     this.index = index;
     this.vehiclesUrl = options.vehiclesUrl || process.env.UPSTREAM_VEHICLES_URL || DEFAULT_VEHICLES_URL;
     this.statusUrl = options.statusUrl || process.env.UPSTREAM_STATUS_URL || DEFAULT_STATUS_URL;
+    this.tripUpdatesUrl = options.tripUpdatesUrl || process.env.UPSTREAM_TRIP_UPDATES_URL || DEFAULT_TRIP_UPDATES_URL;
     this.pollIntervalMs = options.pollIntervalMs || POLL_INTERVAL_MS;
 
     this.historyMap = new Map();
@@ -64,17 +66,21 @@ export class CorridorPoller {
     this.lastAttemptAt = Date.now();
 
     try {
-      const [vehiclesData, statusData] = await Promise.all([
+      const [vehiclesData, statusData, tripUpdatesData] = await Promise.all([
         this.fetchJson(this.vehiclesUrl),
         this.fetchJson(this.statusUrl).catch((err) => {
           console.warn("[poller] status.json fetch failed (continuing):", err.message);
+          return null;
+        }),
+        this.fetchJson(this.tripUpdatesUrl).catch((err) => {
+          console.warn("[poller] trip_updates.json fetch failed (continuing):", err.message);
           return null;
         }),
       ]);
 
       const nowSec = Date.now() / 1000;
       const entities = Array.isArray(vehiclesData?.entity) ? vehiclesData.entity : [];
-      const { buses, stats } = ingestCorridorVehicles(entities, this.index, this.historyMap, nowSec);
+      const { buses, stats } = ingestCorridorVehicles(entities, this.index, this.historyMap, nowSec, tripUpdatesData);
 
       this.cache = {
         buses,

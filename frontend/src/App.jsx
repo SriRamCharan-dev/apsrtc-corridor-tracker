@@ -6,6 +6,12 @@ import BusDetailDrawer from "./components/BusDetailDrawer";
 import SettingsModal from "./components/SettingsModal";
 import { fetchCorridorLive, fetchCorridorMeta } from "./lib/api";
 import { getIstDefaultMode, loadSettings, saveSettings } from "./lib/defaults";
+import {
+  getSearchingSightings,
+  loadSightings,
+  mergeSightings,
+  saveSightings,
+} from "./lib/sightings";
 
 const POLL_INTERVAL_MS = 15000;
 
@@ -14,6 +20,7 @@ export default function App() {
   const [mode, setMode] = useState(() => getIstDefaultMode());
   const [meta, setMeta] = useState(null);
   const [data, setData] = useState(null);
+  const [sightings, setSightings] = useState(() => loadSightings());
   const [filter, setFilter] = useState("all");
   const [selectedBusId, setSelectedBusId] = useState(null);
   const [drawerBusId, setDrawerBusId] = useState(null);
@@ -33,6 +40,11 @@ export default function App() {
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
+
+  // Persist last-known sightings in localStorage for Morning & Evening GPS continuity
+  useEffect(() => {
+    saveSightings(sightings);
+  }, [sightings]);
 
   // Load static corridor geometry & preset stops once
   useEffect(() => {
@@ -56,6 +68,7 @@ export default function App() {
     try {
       const payload = await fetchCorridorLive({ mode, settings, signal: ctrl.signal });
       setData({ ...payload, requestSettings: settings });
+      setSightings((prev) => mergeSightings(prev, payload, Date.now() / 1000));
       setError(null);
       setLastFetchedMs(Date.now());
     } catch (err) {
@@ -131,13 +144,34 @@ export default function App() {
     });
   }, [data?.buses, filter, elapsedSinceFetch, delayedLimit, staleLimit]);
 
+  // Last-known approaching buses that temporarily dropped off the live feed while looking for GPS
+  const searchingBuses = useMemo(() => {
+    if (!data?.boardingStop) return [];
+    const list = getSearchingSightings(
+      sightings,
+      data?.buses || [],
+      data?.passedBuses || [],
+      mode,
+      data.boardingStop,
+      tickNowMs / 1000
+    );
+    return list.filter((b) => {
+      if (filter === "gate") return b.boardingCheck?.stopsAtYou === "yes" || b.stopsAtGate === true;
+      if (filter === "express")
+        return b.boardingCheck?.stopsAtYou === "maybe" || b.serviceCategory === "express";
+      if (filter === "nonstop")
+        return b.boardingCheck?.stopsAtYou === "no" || b.serviceCategory === "nonstop";
+      return true;
+    });
+  }, [sightings, data?.buses, data?.passedBuses, data?.boardingStop, mode, filter, tickNowMs]);
+
   const allDisplayBuses = useMemo(() => {
     const passed = (data?.passedBuses || []).map((b) => ({
       ...b,
       ageSeconds: b.ageSeconds + elapsedSinceFetch,
     }));
-    return [...filteredBuses, ...passed];
-  }, [filteredBuses, data?.passedBuses, elapsedSinceFetch]);
+    return [...filteredBuses, ...searchingBuses, ...passed];
+  }, [filteredBuses, searchingBuses, data?.passedBuses, elapsedSinceFetch]);
 
   const drawerBus = useMemo(() => {
     if (!drawerBusId) return null;
@@ -194,6 +228,7 @@ export default function App() {
           meta={meta}
           data={data}
           buses={filteredBuses}
+          searchingBuses={searchingBuses}
           selectedBusId={selectedBusId}
           onSelectBus={handleSelectBus}
           pickMode={pickMode}
@@ -209,6 +244,7 @@ export default function App() {
           currentTrip={mode === data?.mode && data?.requestSettings === settings}
           data={data}
           buses={filteredBuses}
+          searchingBuses={searchingBuses}
           filter={filter}
           onFilterChange={setFilter}
           selectedBusId={selectedBusId}

@@ -16,6 +16,12 @@ export default function Commute({plan, stop, select, settings}) {
     <button className="trip-choice" onClick={() => select(bus)}>
       <span><strong>{bus.plate} · {bus.serviceLabel}</strong>
         <small>{bus.occupancy?.label || "Occupancy unknown"} · {bus.boardingCheck.destStatus === "exact" ? "Stop listed" : evening ? "Confirm destination with conductor" : "Confirm gate stop"}</small>
+        {(bus.positionContext?.shortSummary || bus.nearestStop?.name) && (
+          <small className="commute-pos">
+            {bus.positionContext?.summary || `Near ${bus.nearestStop.name}`}
+            {bus.lastSeenTime ? ` · ${bus.lastSeenTime}` : ""}
+          </small>
+        )}
       </span><ChevronRight size={18}/>
     </button>
     <div className="trip-times">

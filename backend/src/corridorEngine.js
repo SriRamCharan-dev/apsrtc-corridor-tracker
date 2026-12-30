@@ -65,6 +65,133 @@ function getFreshness(ageSeconds) {
   return "live";
 }
 
+const IST_CLOCK_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+
+export function formatIstClock(unixSec) {
+  if (!unixSec || !Number.isFinite(Number(unixSec))) return "";
+  return IST_CLOCK_FMT.format(new Date(Number(unixSec) * 1000)).toUpperCase();
+}
+
+/**
+ * Parse GTFS-RT trip_updates.json for trips in corridor_index.json so buses can
+ * expose APSRTC's own published delay & next scheduled stop time alongside GPS.
+ */
+export function parseTripUpdates(rawTripUpdates, trips) {
+  const map = new Map();
+  const entities = rawTripUpdates?.entity;
+  if (!Array.isArray(entities) || !trips) return map;
+
+  for (const entity of entities) {
+    const tu = entity?.tripUpdate;
+    const tid = tu?.trip?.tripId;
+    if (!tid || !trips[tid]) continue;
+
+    const stus = Array.isArray(tu.stopTimeUpdate) ? tu.stopTimeUpdate : [];
+    const first = stus[0] || null;
+    const delaySecRaw = first?.arrival?.delay ?? first?.departure?.delay ?? tu?.delay ?? null;
+    const nextTimeSecRaw = first?.arrival?.time ?? first?.departure?.time ?? null;
+
+    map.set(tid, {
+      delaySec: typeof delaySecRaw === "number" && Number.isFinite(delaySecRaw) ? Math.round(delaySecRaw) : null,
+      delayMins:
+        typeof delaySecRaw === "number" && Number.isFinite(delaySecRaw)
+          ? Math.round(delaySecRaw / 60)
+          : null,
+      nextStopId: first?.stopId || null,
+      nextStopTimeSec: nextTimeSecRaw ? Number(nextTimeSecRaw) : null,
+      nextStopTimeLabel: nextTimeSecRaw ? formatIstClock(nextTimeSecRaw) : null,
+    });
+  }
+  return map;
+}
+
+/**
+ * Resolve exact branch-aware landmark position ("Crossed Devi Chowk" -> "Kambala Cheruvu")
+ * so Rajahmundry city buses show exact neighborhoods instead of just "Near Hi-Tech BS".
+ */
+export function resolvePositionContext(km, branch, direction, index) {
+  const source =
+    Array.isArray(index?.landmarks) && index.landmarks.length > 0
+      ? index.landmarks
+      : (index?.stops || []).map((s) => ({ ...s, branch: "main" }));
+
+  // Match branch-specific landmarks + shared ADB Road corridor landmarks
+  const candidates = source
+    .filter((lm) => !lm.branch || lm.branch === "main" || lm.branch === branch)
+    .sort((a, b) => a.km - b.km);
+
+  if (!candidates.length) return null;
+
+  const atRadiusKm = km < 1.5 ? 0.16 : 0.3;
+  let closest = candidates[0];
+  let closestIdx = 0;
+  let closestDiff = Infinity;
+  for (let i = 0; i < candidates.length; i++) {
+    const d = Math.abs(candidates[i].km - km);
+    if (d < closestDiff) {
+      closestDiff = d;
+      closest = candidates[i];
+      closestIdx = i;
+    }
+  }
+
+  if (closestDiff <= atRadiusKm) {
+    const nextIdx = direction === "westbound" ? closestIdx - 1 : closestIdx + 1;
+    const nextLm = candidates[nextIdx] || null;
+    return {
+      branch: branch || "main",
+      status: "at",
+      landmark: closest.shortName || closest.name,
+      landmarkFull: closest.name,
+      nextLandmark: nextLm ? nextLm.shortName || nextLm.name : null,
+      crossedKmAgo: 0,
+      summary: `At ${closest.shortName || closest.name}`,
+      shortSummary: `At ${closest.shortName || closest.name}`,
+    };
+  }
+
+  let crossed = null;
+  let next = null;
+  if (direction === "westbound") {
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      if (candidates[i].km > km) crossed = candidates[i];
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i].km < km) next = candidates[i];
+    }
+  } else {
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i].km < km) crossed = candidates[i];
+    }
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      if (candidates[i].km > km) next = candidates[i];
+    }
+  }
+
+  if (!crossed) {
+    crossed = closest;
+  }
+  const crossedKmAgo = Number(Math.abs(km - crossed.km).toFixed(1));
+  const crossedName = crossed.shortName || crossed.name;
+  const nextName = next ? next.shortName || next.name : null;
+
+  return {
+    branch: branch || "main",
+    status: "crossed",
+    landmark: crossedName,
+    landmarkFull: crossed.name,
+    nextLandmark: nextName,
+    crossedKmAgo,
+    summary: nextName ? `Crossed ${crossedName} → ${nextName}` : `Crossed ${crossedName}`,
+    shortSummary: `Crossed ${crossedName}`,
+  };
+}
+
 /**
  * Plain-language boarding & destination check for the user's chosen stop.
  */
@@ -73,9 +200,30 @@ function forecast(bus, remainingKm, boardingKm, index, speedKmh, freshness, ageS
     bus.serviceCategory,
     bus.corridorKm,
     boardingKm,
-    index.stops
+    index.stops,
+    index.landmarks,
+    bus.positionBranch
   );
-  const rawDriveMins = (remainingKm / speedKmh) * 60;
+  let rawDriveMins;
+  const lo = Math.min(bus.corridorKm, boardingKm);
+  const hi = Math.max(bus.corridorKm, boardingKm);
+  if (lo < 5.5 && hi > 5.5) {
+    const cityKm = 5.5 - lo;
+    const hwyKm = hi - 5.5;
+    const baseProfile = CLASS_SPEED_PROFILES[bus.serviceCategory] || CLASS_SPEED_PROFILES.unknown;
+    if (bus.corridorKm < 5.5) {
+      // Leaving Rajahmundry city onto NH-16 / ADB Road: don't project depot crawl speed over the whole highway leg
+      const citySpd = Math.min(Math.max(speedKmh, 16), 26);
+      const hwySpd = Math.max(speedKmh, baseProfile.default);
+      rawDriveMins = (cityKm / citySpd) * 60 + (hwyKm / hwySpd) * 60;
+    } else {
+      // Approaching Rajahmundry from highway: slow down realistically for city traffic after Lalacheruvu
+      const citySpd = Math.min(speedKmh, 24);
+      rawDriveMins = (hwyKm / speedKmh) * 60 + (cityKm / citySpd) * 60;
+    }
+  } else {
+    rawDriveMins = (remainingKm / speedKmh) * 60;
+  }
   // Credit elapsed fix lag only for moving buses (never extrapolate a stationary or >6m frozen pin past reality)
   const isMoving = bus.speedSource !== "fallback" && !isStale;
   const lagCreditMins = isMoving ? Math.min(ageSeconds, STALE_THRESHOLD_SECONDS) / 60 : 0;
@@ -120,6 +268,13 @@ function buildBoardingCheck(bus, boardingStop, destinationStop) {
     stopsAtYou = "unknown";
     boardingLabel = "Check board";
     boardingDetail = "Live GPS bus on ADB Road, but APSRTC didn't attach a route/trip ID yet.";
+  } else if (
+    boardingStop?.id === "13121" &&
+    bus.routeVariant === "via-morampudi"
+  ) {
+    stopsAtYou = "no";
+    boardingLabel = "Via Morampudi";
+    boardingDetail = `${bus.serviceLabel} leaves RJY Complex via Morampudi Jn and normally skips Hi-Tech BS.`;
   } else if (bus.stopsAtGate === true || stopInList) {
     stopsAtYou = "yes";
     boardingLabel = "Stops here";
@@ -248,9 +403,17 @@ function inferDirection(bearing, tangentEastDeg, deltaKm, dirHint, corridorKm, r
 
 /**
  * Compute class-clamped rolling speed (km/h) from GPS speed and recent displacement history.
+ * Applies realistic Rajahmundry city speeds (<2 km from Hi-Tech BS) so morning ETAs match traffic.
  */
-function computeEffectiveSpeed(instantSpeedKmh, history, serviceCategory = "unknown") {
-  const profile = CLASS_SPEED_PROFILES[serviceCategory] || CLASS_SPEED_PROFILES.unknown;
+function computeEffectiveSpeed(instantSpeedKmh, history, serviceCategory = "unknown", corridorKm = 10) {
+  const baseProfile = CLASS_SPEED_PROFILES[serviceCategory] || CLASS_SPEED_PROFILES.unknown;
+  const inDenseCity = typeof corridorKm === "number" && corridorKm < 1.8;
+  const profile = inDenseCity
+    ? { default: 20, min: 10, max: 32 }
+    : typeof corridorKm === "number" && corridorKm < 5.5
+      ? { default: Math.min(baseProfile.default, 28), min: 12, max: 42 }
+      : baseProfile;
+
   let displacementSpeedKmh = null;
   if (history && history.length >= 2) {
     const oldest = history[0];
@@ -259,7 +422,7 @@ function computeEffectiveSpeed(instantSpeedKmh, history, serviceCategory = "unkn
     const dKm = Math.abs(newest.km - oldest.km);
     if (dtHours >= 20 / 3600 && dtHours <= 15 / 60 && dKm >= 0.05) {
       const candidate = dKm / dtHours;
-      if (candidate >= MIN_MOVING_SPEED_KMH && candidate <= MAX_PLAUSIBLE_SPEED_KMH) {
+      if (candidate >= (inDenseCity ? 8 : MIN_MOVING_SPEED_KMH) && candidate <= MAX_PLAUSIBLE_SPEED_KMH) {
         displacementSpeedKmh = candidate;
       }
     }
@@ -295,7 +458,7 @@ function computeEffectiveSpeed(instantSpeedKmh, history, serviceCategory = "unkn
 /**
  * Sum realistic dwell minutes for intermediate stops strictly between the bus and boarding stop.
  */
-function computeDwellMins(serviceCategory, fromKm, toKm, stops) {
+function computeDwellMins(serviceCategory, fromKm, toKm, stops, landmarks = [], positionBranch = "main") {
   const profile = CLASS_SPEED_PROFILES[serviceCategory] || CLASS_SPEED_PROFILES.unknown;
   const lo = Math.min(fromKm, toKm) + 0.35;
   const hi = Math.max(fromKm, toKm) - 0.35;
@@ -309,8 +472,20 @@ function computeDwellMins(serviceCategory, fromKm, toKm, stops) {
       else minorStopsAhead++;
     }
   }
+
+  // Add modest signal/stop dwell for Rajahmundry city junctions on the Hi-Tech approach (-3.19..0 km)
+  let cityJunctionDwell = 0;
+  if (positionBranch === "hitech" && lo < 0 && Array.isArray(landmarks)) {
+    const cityHits = landmarks.filter(
+      (lm) => lm.branch === "hitech" && lm.km > lo && lm.km < Math.min(hi, 0)
+    ).length;
+    cityJunctionDwell = Math.min(2.5, cityHits * 0.6);
+  }
+
   const dwellMins =
-    majorStopsAhead * profile.majorDwellMins + minorStopsAhead * profile.minorDwellMins;
+    majorStopsAhead * profile.majorDwellMins +
+    minorStopsAhead * profile.minorDwellMins +
+    cityJunctionDwell;
   return {
     dwellMins: Number(dwellMins.toFixed(1)),
     majorStopsAhead,
@@ -319,13 +494,21 @@ function computeDwellMins(serviceCategory, fromKm, toKm, stops) {
 }
 
 /**
- * Stage 1 (called inside the 15s background poller):
+ * Stage 1 (called inside the 15s background poller / serverless cache):
  * Deduplicate statewide GTFS-RT entities, filter to buses active on the
- * Rajahmundry–Surampalem–Kakinada ADB Road corridor, update the rolling
- * position history map, and tag direction + staleness + service metadata.
+ * Rajahmundry–Surampalem–Kakinada ADB Road corridor, merge optional GTFS-RT
+ * trip_updates.json delays, preserve true negative city chainage approaching
+ * Hi-Tech Bus Stand, and attach exact crossed-landmark + IST timestamp metadata.
  */
-export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = Date.now() / 1000) {
+export function ingestCorridorVehicles(
+  rawEntities,
+  index,
+  historyMap,
+  nowSec = Date.now() / 1000,
+  rawTripUpdates = null
+) {
   const { corridorLine, hiTechSpur, routes, trips, serviceTypes, stops } = index;
+  const tripUpdateMap = parseTripUpdates(rawTripUpdates, trips);
   const dedupedByPlate = new Map();
   let matchedTripsTotal = 0;
   let unmatchedFiltered = 0;
@@ -372,9 +555,16 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
     }
 
     if (!isOnCorridorTrip) {
-      // Keep unmapped buses only if directly riding on the ADB Road carriageway between Diwancheruvu and Peddapuram,
-      // with a recent fix (<=3 min), and aligned to the road (not crossing side streets or parked).
-      if (proj.perpDistKm > UNMATCHED_ADB_BUFFER_KM || lng < 81.83 || lng > 82.16) {
+      // Allow unmatched buses between Diwancheruvu and Peddapuram (aligned & moving),
+      // OR inside Rajahmundry city ONLY if their routeId explicitly belongs to r029/kakinada.
+      const routeLower = String(v?.trip?.routeId || "").toLowerCase();
+      const isRjyCorridorRoute =
+        routeLower.includes("r029") ||
+        (routeLower.includes("kakinada") && routeLower.includes("rajamahendravaram"));
+      const inCityUnmatched = isRjyCorridorRoute && effectivePerpKm <= 0.45 && lng >= 81.77 && lng <= 82.25;
+      const inMainUnmatched = proj.perpDistKm <= UNMATCHED_ADB_BUFFER_KM && lng >= 81.83 && lng <= 82.16;
+
+      if (!inCityUnmatched && !inMainUnmatched) {
         continue;
       }
       const tsUn = Number(v?.timestamp || 0);
@@ -383,11 +573,11 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
         continue;
       }
       const rawSpdKmh = typeof pos.speed === "number" ? pos.speed * 3.6 : null;
-      if (rawSpdKmh !== null && rawSpdKmh < 3) {
+      if (!inCityUnmatched && rawSpdKmh !== null && rawSpdKmh < 3) {
         unmatchedFiltered++;
         continue;
       }
-      if (typeof pos.bearing === "number" && Number.isFinite(pos.bearing)) {
+      if (!inCityUnmatched && typeof pos.bearing === "number" && Number.isFinite(pos.bearing)) {
         const eastDiff = angleDiffDeg(pos.bearing, proj.rawTangentEastDeg);
         const westDiff = angleDiffDeg(pos.bearing, (proj.rawTangentEastDeg + 180) % 360);
         if (Math.min(eastDiff, westDiff) > UNMATCHED_MAX_BEARING_DIFF_DEG) {
@@ -405,7 +595,17 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       continue;
     }
 
-    const onSpur = Boolean(spurProj && spurDist < proj.perpDistKm && spurDist <= 0.45 && spurProj.km <= SPUR_TOTAL_KM - 0.15);
+    const tripServesHiTech = Boolean(
+      tripTuple &&
+        (tripTuple[5] || []).some((idx) =>
+          String(stops[idx]?.shortName || "").toLowerCase().includes("hi-tech")
+        )
+    );
+    const onSpur = Boolean(
+      spurProj &&
+        spurProj.km <= SPUR_TOTAL_KM - 0.15 &&
+        ((tripServesHiTech && spurDist <= 0.55) || (spurDist < proj.perpDistKm && spurDist <= 0.45))
+    );
 
     dedupedByPlate.set(dedupeKey, {
       entityId: entity.id || plate,
@@ -430,10 +630,11 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
   const buses = [];
   for (const item of dedupedByPlate.values()) {
     const activeProj = item.onSpur && item.spurProj ? item.spurProj : item.proj;
-    // Map Hi-Tech spur smoothly onto corridor chainage (Hi-Tech BS = 0 km -> Lalacheruvu = 5.92 km)
+    // Preserve true negative chainage BEFORE Hi-Tech BS (-3.19 km at RJY Complex -> -2.33 Shelton -> -1.78 Tadithota -> -0.36 Devi Chowk -> 0.00 Hi-Tech BS)
+    // so Morning Mode computes real arrival countdowns instead of collapsing city buses to "NOW".
     const km = item.onSpur && item.spurProj
       ? item.spurProj.km <= SPUR_HITECH_KM
-        ? 0.0
+        ? Number((item.spurProj.km - SPUR_HITECH_KM).toFixed(2))
         : Number(
             (
               ((item.spurProj.km - SPUR_HITECH_KM) / (SPUR_TOTAL_KM - SPUR_HITECH_KM)) *
@@ -441,6 +642,50 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
             ).toFixed(2)
           )
       : item.proj.km;
+
+    const tripTuple = item.tripTuple;
+    let routeName = "ADB Road Corridor (Live GPS)";
+    let routeShort = "";
+    let serviceCode = "UNM";
+    let serviceLabel = "Unassigned Bus";
+    let serviceCategory = "unknown";
+    let stopsAtGate = "unknown";
+    let dirHint = "";
+    let serviceNo = "";
+    let stopSequence = [];
+
+    if (tripTuple) {
+      const [routeIdx, typeCode, , tripDirHint, sNo, stopIdxs] = tripTuple;
+      const routeTuple = routes[routeIdx] || [];
+      routeShort = routeTuple[1] || "";
+      routeName = routeTuple[2] || item.routeId || routeName;
+      serviceCode = typeCode;
+      const sMeta = serviceTypes[typeCode] || {
+        label: typeCode,
+        category: "express",
+        stopsAtGate: "limited",
+      };
+      serviceLabel = sMeta.label;
+      serviceCategory = sMeta.category;
+      stopsAtGate = sMeta.stopsAtGate;
+      dirHint = tripDirHint || "";
+      serviceNo = sNo || "";
+      stopSequence = (stopIdxs || []).map((idx) => stops[idx]?.shortName || "").filter(Boolean);
+    }
+
+    const servesHiTech = stopSequence.some((s) => s.toLowerCase().includes("hi-tech"));
+    const positionBranch =
+      item.onSpur && km < MAIN_LALACHERUVU_KM - 0.15
+        ? "hitech"
+        : km < MAIN_LALACHERUVU_KM - 0.15
+          ? "morampudi"
+          : "main";
+    const routeVariant =
+      item.onSpur || servesHiTech
+        ? "via-hitech"
+        : tripTuple && km < MAIN_LALACHERUVU_KM
+          ? "via-morampudi"
+          : "main";
 
     // Update rolling position history (max 6 samples, pruned > 15 min) with impossible-jump guard
     const histKey = item.tripId ? `${item.plate}::${item.tripId}` : item.entityId;
@@ -457,10 +702,36 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
         continue;
       }
     }
+
+    const provisionalDirection = inferDirection(
+      item.bearing,
+      activeProj.tangentEastDeg,
+      hist.length >= 2 && item.ts - hist[0].ts >= 20 ? km - hist[0].km : null,
+      dirHint,
+      km,
+      item.rawSpeedKmh
+    );
+
+    const positionContext = resolvePositionContext(km, positionBranch, provisionalDirection.direction, index);
     if (!last || last.ts !== item.ts) {
-      hist.push({ ts: item.ts, km, lat: item.lat, lng: item.lng });
+      hist.push({
+        ts: item.ts,
+        km,
+        lat: item.lat,
+        lng: item.lng,
+        landmark: positionContext?.landmark || null,
+      });
       if (hist.length > 6) hist = hist.slice(-6);
       historyMap.set(histKey, hist);
+    }
+
+    // Track previous distinct landmark crossed during this trip
+    let prevLandmark = null;
+    for (let i = hist.length - 2; i >= 0; i--) {
+      if (hist[i].landmark && hist[i].landmark !== positionContext?.landmark) {
+        prevLandmark = hist[i].landmark;
+        break;
+      }
     }
 
     let deltaKm = null;
@@ -471,8 +742,6 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       }
     }
 
-    const tripTuple = item.tripTuple;
-    const dirHint = tripTuple ? tripTuple[3] : "";
     const { direction, reason: directionReason } = inferDirection(
       item.bearing,
       activeProj.tangentEastDeg,
@@ -481,6 +750,14 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       km,
       item.rawSpeedKmh
     );
+
+    const headsign =
+      tripTuple?.[2] ||
+      (direction === "eastbound"
+        ? "Toward Kakinada"
+        : direction === "westbound"
+          ? "Toward Rajahmundry"
+          : "ADB Road");
 
     // Snap display marker strictly onto the ADB Road (or Hi-Tech spur) centerline and align visual heading with the road lane
     const roadBearing =
@@ -493,40 +770,14 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
     const ageSeconds = Math.max(0, Math.round(nowSec - item.ts));
     const freshness = getFreshness(ageSeconds);
     const isStale = freshness === "stale";
-
-    let routeName = "ADB Road Corridor (Live GPS)";
-    let routeShort = "";
-    let serviceCode = "UNM";
-    let serviceLabel = "Unassigned Bus";
-    let serviceCategory = "unknown";
-    let stopsAtGate = "unknown";
-    let headsign = direction === "eastbound" ? "Toward Kakinada" : direction === "westbound" ? "Toward Rajahmundry" : "ADB Road";
-    let serviceNo = "";
-    let stopSequence = [];
-
-    if (tripTuple) {
-      const [routeIdx, typeCode, tripHeadsign, , sNo, stopIdxs] = tripTuple;
-      const routeTuple = routes[routeIdx] || [];
-      routeShort = routeTuple[1] || "";
-      routeName = routeTuple[2] || item.routeId || routeName;
-      serviceCode = typeCode;
-      const sMeta = serviceTypes[typeCode] || {
-        label: typeCode,
-        category: "express",
-        stopsAtGate: "limited",
-      };
-      serviceLabel = sMeta.label;
-      serviceCategory = sMeta.category;
-      stopsAtGate = sMeta.stopsAtGate;
-      headsign = tripHeadsign || headsign;
-      serviceNo = sNo || "";
-      stopSequence = (stopIdxs || []).map((idx) => stops[idx]?.shortName || "").filter(Boolean);
-    }
+    const lastSeenTime = formatIstClock(item.ts);
+    const tripUpdate = item.tripId ? tripUpdateMap.get(item.tripId) || null : null;
 
     const { effectiveSpeedKmh, speedSource } = computeEffectiveSpeed(
       item.rawSpeedKmh,
       hist,
-      serviceCategory
+      serviceCategory,
+      km
     );
 
     buses.push({
@@ -544,6 +795,19 @@ export function ingestCorridorVehicles(rawEntities, index, historyMap, nowSec = 
       stopsAtGate,
       headsign,
       stopSequence,
+      positionBranch,
+      routeVariant,
+      positionContext,
+      prevLandmark,
+      lastSeenTime,
+      scheduleDelayMins: tripUpdate?.delayMins ?? null,
+      nextStopUpdate: tripUpdate
+        ? {
+            stopId: tripUpdate.nextStopId,
+            timeLabel: tripUpdate.nextStopTimeLabel,
+            delayMins: tripUpdate.delayMins,
+          }
+        : null,
       lat: activeProj.snapLat,
       lng: activeProj.snapLng,
       rawLat: Number(item.lat.toFixed(5)),
@@ -676,16 +940,31 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     if (!includeUnmatched && !bus.tripMatched) continue;
     if (bus.direction !== targetDirection) continue;
 
-    // Signed remaining distance: positive = still ahead of boarding stop, negative = already passed
-    let signedKm =
+    // Signed remaining distance: positive = still ahead of boarding stop, negative = already passed.
+    // On the Hi-Tech BS spur, corridorKm is negative (-3.19 at RJY Complex .. -0.26 Kambala Cheruvu .. 0.00 Hi-Tech BS),
+    // so Morning Mode naturally computes real approach ETAs AND accurately moves departed buses to Recently Passed.
+    const signedKm =
       mode === "morning" ? boardingKm - bus.corridorKm : bus.corridorKm - boardingKm;
 
-    // Edge case: Hi-Tech BS (km 0) is near Rajahmundry start — allow buses sitting at RJY Complex (within 1.5 km) as approaching
-    if (mode === "morning" && boardingKm <= 0.5 && bus.corridorKm <= 2.2) {
-      signedKm = Math.max(0, boardingKm - bus.corridorKm);
-    }
-
-    const nearestStop = findNearestStop(bus.corridorKm, index.stops);
+    const positionContext =
+      bus.positionContext ||
+      resolvePositionContext(
+        bus.corridorKm,
+        bus.positionBranch || "main",
+        bus.direction,
+        index
+      );
+    const lastSeenTime = bus.lastSeenTime || formatIstClock(bus.gpsTimestamp);
+    const nearestStop = positionContext
+      ? {
+          name: positionContext.landmark,
+          fullName: positionContext.landmarkFull || positionContext.landmark,
+          diffKm: positionContext.crossedKmAgo,
+          status: positionContext.status,
+          nextLandmark: positionContext.nextLandmark,
+          summary: positionContext.summary,
+        }
+      : findNearestStop(bus.corridorKm, index.stops);
     const speedKmh = bus.effectiveSpeedKmh || FALLBACK_SPEED_KMH;
     const boardingCheck = buildBoardingCheck(bus, boardingStop, destinationStop);
 
@@ -698,6 +977,8 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
           ageSeconds,
           freshness,
           isStale,
+          positionContext,
+          lastSeenTime,
           nearestStop,
           boardingCheck,
           distanceKm: passedByKm,
@@ -747,6 +1028,8 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       ageSeconds,
       freshness,
       isStale,
+      positionContext,
+      lastSeenTime,
       nearestStop,
       boardingCheck,
       distanceKm: remainingKm,

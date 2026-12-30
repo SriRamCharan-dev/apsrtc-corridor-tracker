@@ -98,6 +98,7 @@ export function formatLeaveHeadline(bus, walkMins) {
 
 export function getGateBadgeInfo(bus) {
   const check = bus?.boardingCheck;
+  if (check?.boardingLabel === "Via Morampudi") return { label: "Via Morampudi", cls: "badge-nonstop" };
   if (check?.stopsAtYou === "yes") return { label: "Stops here", cls: "badge-gate" };
   if (check?.stopsAtYou === "maybe") return { label: "May stop", cls: "badge-express" };
   if (check?.stopsAtYou === "no") return { label: "Likely skips", cls: "badge-nonstop" };
@@ -108,7 +109,29 @@ export function getGateBadgeInfo(bus) {
   return { label: "Likely skips", cls: "badge-nonstop" };
 }
 
+export function formatPositionLine(bus, { includeNext = false } = {}) {
+  const ctx = bus?.positionContext;
+  const atTime = bus?.lastSeenTime ? ` · ${bus.lastSeenTime}` : "";
+  if (ctx?.summary) {
+    return `${includeNext ? ctx.summary : ctx.shortSummary}${atTime}`;
+  }
+  if (bus?.nearestStop?.name) {
+    return `Near ${bus.nearestStop.name}${atTime}`;
+  }
+  return bus?.lastSeenTime ? `Last GPS ${bus.lastSeenTime}` : "On ADB Road";
+}
+
+export function formatDelayBadge(delayMins) {
+  if (typeof delayMins !== "number" || !Number.isFinite(delayMins)) return null;
+  if (delayMins >= 3) return { label: `~${delayMins}m late`, cls: "badge-delay-warn" };
+  if (delayMins <= -3) return { label: `${Math.abs(delayMins)}m early`, cls: "badge-live" };
+  return { label: "On time", cls: "badge-live" };
+}
+
 export function getFreshnessBadgeInfo(bus) {
+  if (bus?.isSearching) {
+    return { tier: "stale", label: `Looking for GPS · ${formatAge(bus.ageSeconds)}`, cls: "badge-stale" };
+  }
   const age = formatAge(bus?.ageSeconds);
   const f = bus?.freshness || (bus?.isStale ? "stale" : "live");
   if (f === "stale") {

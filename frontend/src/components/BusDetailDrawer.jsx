@@ -1,12 +1,12 @@
 import { Alert } from "./Monitor";
 import { X } from "lucide-react";
-import { formatAge, formatEtaRange, getFreshnessBadgeInfo, getGateBadgeInfo } from "../lib/defaults";
+import { formatAge, formatDelayBadge, formatEtaRange, formatPositionLine, getFreshnessBadgeInfo, getGateBadgeInfo } from "../lib/defaults";
 
 const SPEED_SOURCE_LABELS = {
   rolling: "Rolling average (GPS + history)",
   gps: "Live GPS speed",
   displacement: "Estimated from recent fixes",
-  fallback: "35 km/h ADB Rd fallback (stopped)",
+  fallback: "City/ADB Rd fallback (stopped)",
 };
 
 const DIR_REASON_LABELS = {
@@ -21,6 +21,7 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
   if (!bus) return null;
   const gateBadge = getGateBadgeInfo(bus);
   const freshBadge = getFreshnessBadgeInfo(bus);
+  const delayBadge = formatDelayBadge(bus.scheduleDelayMins);
   const boardingShort = boardingStop?.shortName || "";
   const check = bus.boardingCheck;
 
@@ -45,17 +46,29 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
           </button>
         </div>
 
-        <div className="modal-body"><Alert bus={bus} stop={boardingStop} />
+        <div className="modal-body">{!bus.isSearching && <Alert bus={bus} stop={boardingStop} />}
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <span className={`badge ${gateBadge.cls}`}>{gateBadge.label}</span>
             <span className={`badge ${freshBadge.cls}`}>{freshBadge.label}</span>
+            {delayBadge && <span className={`badge ${delayBadge.cls}`}>{delayBadge.label}</span>}
             <span className="badge badge-nonstop">
               {bus.direction === "eastbound" ? "Eastbound" : "Westbound"} ({bus.compass})
             </span>
             {bus.serviceNo && <span className="badge badge-nonstop">Svc #{bus.serviceNo}</span>}
           </div>
 
-          {check && (
+          <div className="notice-banner reality-box">
+            <div>
+              <strong>{bus.isSearching ? "Last known position (looking for GPS):" : "Current position:"}</strong>{" "}
+              {formatPositionLine(bus, { includeNext: true })}
+              {bus.prevLandmark && <span> (earlier: {bus.prevLandmark})</span>}.{" "}
+              {bus.isSearching && (
+                <span>This bus paused reporting GPS — keeping its last sighting while waiting for a fresh fix.</span>
+              )}
+            </div>
+          </div>
+
+          {check && !bus.isSearching && (
             <div className={`notice-banner ${bus.isStale ? "" : "reality-box"}`}>
               <div>
                 <strong>Reality check:</strong> {check.boardingDetail}{" "}
@@ -79,15 +92,15 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
             <div className="detail-stat">
               <label>Road Distance</label>
               <strong className="mono">
-                {bus.distanceKm} km {bus.approachState === "PASSED" ? "past" : "away"}
+                {bus.distanceKm} km {bus.approachState === "PASSED" ? "past" : bus.isSearching ? "last seen" : "away"}
               </strong>
             </div>
             <div className="detail-stat">
               <label>Estimated Arrival</label>
               <strong className="mono">
-                {formatEtaRange(bus, { compact: false })}
+                {bus.isSearching ? "Looking for GPS" : formatEtaRange(bus, { compact: false })}
               </strong>
-              {(bus.dwellMins > 0 || bus.lagCreditMins > 0) && (
+              {(bus.dwellMins > 0 || bus.lagCreditMins > 0) && !bus.isSearching && (
                 <div className="field-hint">
                   {bus.dwellMins > 0 ? `+${bus.dwellMins}m stop dwell` : ""}
                   {bus.dwellMins > 0 && bus.lagCreditMins > 0 ? " · " : ""}
@@ -101,9 +114,12 @@ export default function BusDetailDrawer({ bus, boardingStop, onClose }) {
               <div className="field-hint">{SPEED_SOURCE_LABELS[bus.speedSource] || bus.speedSource}</div>
             </div>
             <div className="detail-stat">
-              <label>Seat Occupancy</label>
+              <label>Schedule &amp; Seats</label>
               <strong>{bus.occupancy?.label || "Not reported"}</strong>
-              <div className="field-hint">Source: ETM ticket machine</div>
+              <div className="field-hint">
+                {delayBadge ? `Timetable: ${delayBadge.label}` : "ETM ticket machine"}
+                {bus.nextStopUpdate?.timeLabel ? ` · next ${bus.nextStopUpdate.timeLabel}` : ""}
+              </div>
             </div>
             <div className="detail-stat">
               <label>Direction Basis</label>

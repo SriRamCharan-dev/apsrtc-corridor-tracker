@@ -54,8 +54,18 @@ export function formatAge(seconds) {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return "—";
   if (seconds < 60) return `${seconds}s ago`;
   const mins = Math.floor(seconds / 60);
-  const rem = seconds % 60;
-  return rem > 0 ? `${mins}m ${rem}s ago` : `${mins}m ago`;
+  if (mins < 60) {
+    const rem = seconds % 60;
+    return rem > 0 ? `${mins}m ${rem}s ago` : `${mins}m ago`;
+  }
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) {
+    const remMins = mins % 60;
+    return remMins > 0 ? `${hours}h ${remMins}m ago` : `${hours}h ago`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h ago` : `${days}d ago`;
 }
 
 export function formatEtaRange(bus, { compact = true } = {}) {
@@ -74,7 +84,15 @@ export function formatEtaRange(bus, { compact = true } = {}) {
 export function formatLeaveHeadline(bus, walkMins) {
   if (!bus) return { text: "No active buses yet", tone: "neutral" };
   const rangeStr = formatEtaRange(bus, { compact: true });
-  if (bus.isStale) return { text: `Last seen ~${rangeStr}`, tone: "warn" };
+  if (bus.isStale) {
+    if ((bus.ageSeconds ?? 0) > 1800) {
+      return {
+        text: bus.lastSeenTime ? `Last seen ${bus.lastSeenTime}` : `Last seen ${formatAge(bus.ageSeconds)}`,
+        tone: "warn",
+      };
+    }
+    return { text: `Last seen ~${rangeStr}`, tone: "warn" };
+  }
   if (bus.boardingCheck?.stopsAtYou === "no") {
     return {
       text: bus.etaMins === 0 ? "Non-stop passing now" : `Non-stop in ${formatEtaRange(bus, { compact: false })}`,

@@ -144,7 +144,7 @@ export default function App() {
     });
   }, [data?.buses, filter, elapsedSinceFetch, delayedLimit, staleLimit]);
 
-  // Last-known approaching buses that temporarily dropped off the live feed while looking for GPS
+  // Last-known approaching buses that temporarily dropped off the live feed (extended to 24h during upstream outages)
   const searchingBuses = useMemo(() => {
     if (!data?.boardingStop) return [];
     const list = getSearchingSightings(
@@ -153,7 +153,8 @@ export default function App() {
       data?.passedBuses || [],
       mode,
       data.boardingStop,
-      tickNowMs / 1000
+      tickNowMs / 1000,
+      { isOffline: data?.feedStatus !== "live" || Boolean(data?.lastError) }
     );
     return list.filter((b) => {
       if (filter === "gate") return b.boardingCheck?.stopsAtYou === "yes" || b.stopsAtGate === true;
@@ -163,7 +164,7 @@ export default function App() {
         return b.boardingCheck?.stopsAtYou === "no" || b.serviceCategory === "nonstop";
       return true;
     });
-  }, [sightings, data?.buses, data?.passedBuses, data?.boardingStop, mode, filter, tickNowMs]);
+  }, [sightings, data?.buses, data?.passedBuses, data?.boardingStop, data?.feedStatus, data?.lastError, mode, filter, tickNowMs]);
 
   const allDisplayBuses = useMemo(() => {
     const passed = (data?.passedBuses || []).map((b) => ({

@@ -190,14 +190,28 @@ export async function getCorridorSnapshot({ force = false } = {}) {
         lastError: null,
         source: usedVehiclesUrl === DEFAULT_VEHICLES_URL ? "reclaim.city" : usedVehiclesUrl,
       };
+      if (buses.length > 0) {
+        persistLastSnapshot(state.cache);
+      }
     } catch (err) {
       state.consecutiveFailures += 1;
       state.lastFailureAt = Date.now();
       const normalized = err?.code
         ? { code: err.code, message: err.message }
         : normalizeUpstreamError(err, DEFAULT_VEHICLES_URL);
+      let baseCache = state.cache;
+      if (!baseCache.fetchedAt || !baseCache.buses?.length) {
+        const stored = await loadLastSnapshot();
+        if (stored && Array.isArray(stored.buses) && stored.buses.length > 0) {
+          baseCache = {
+            ...baseCache,
+            ...stored,
+            source: stored.source ? `${stored.source} (cached)` : "cached",
+          };
+        }
+      }
       state.cache = {
-        ...state.cache,
+        ...baseCache,
         lastError: {
           code: normalized.code,
           message: normalized.message,
@@ -212,6 +226,50 @@ export async function getCorridorSnapshot({ force = false } = {}) {
 
   await state.inFlight;
   return { snapshot: state.cache, index, cacheHit: false, state };
+}
+
+const LAST_SNAPSHOT_KEY = "adb:last_snapshot";
+const LAST_SNAPSHOT_TTL_SEC = 24 * 60 * 60;
+
+function hasRedisConfig() {
+  return Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
+}
+
+async function redisCmd(...command) {
+  const res = await fetch(process.env.UPSTASH_REDIS_REST_URL, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + process.env.UPSTASH_REDIS_REST_TOKEN },
+    body: JSON.stringify(command),
+    signal: AbortSignal.timeout(2500),
+  });
+  const data = await res.json();
+  if (!res.ok || data.error) throw new Error("Redis unavailable");
+  return data.result;
+}
+
+function persistLastSnapshot(snapshot) {
+  if (!hasRedisConfig()) return;
+  const slim = {
+    buses: snapshot.buses,
+    stats: snapshot.stats,
+    upstreamStatus: snapshot.upstreamStatus,
+    fetchedAt: snapshot.fetchedAt,
+    feedTimestamp: snapshot.feedTimestamp,
+    source: snapshot.source,
+  };
+  redisCmd("SET", LAST_SNAPSHOT_KEY, JSON.stringify(slim), "EX", String(LAST_SNAPSHOT_TTL_SEC)).catch(() => {
+    // Best-effort only — never block live polling on optional cache storage
+  });
+}
+
+async function loadLastSnapshot() {
+  if (!hasRedisConfig()) return null;
+  try {
+    const raw = await redisCmd("GET", LAST_SNAPSHOT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function getQueryParams(req) {

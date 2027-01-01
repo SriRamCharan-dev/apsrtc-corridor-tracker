@@ -1,6 +1,7 @@
 export const SIGHTINGS_STORAGE_KEY = "adb_bus_sightings_v1";
-const MAX_SIGHTING_AGE_SEC = 90 * 60; // Keep last-known sightings up to 90 min
-const SEARCHING_WINDOW_SEC = 45 * 60; // Surface vanished approaching buses for 45 min
+const MAX_SIGHTING_AGE_SEC = 24 * 60 * 60; // Keep last-known sightings up to 24h for outage continuity
+const SEARCHING_WINDOW_SEC = 45 * 60; // Normal live window for temporarily missing buses
+const OFFLINE_SEARCHING_WINDOW_SEC = 24 * 60 * 60; // Show full 24h last-known pins while GPS feed is offline
 const MAX_ENTRIES = 60;
 
 export function loadSightings() {
@@ -106,7 +107,8 @@ export function getSearchingSightings(
   passedBuses,
   mode,
   boardingStop,
-  nowSec = Date.now() / 1000
+  nowSec = Date.now() / 1000,
+  { isOffline = false } = {}
 ) {
   if (!sightingsMap || !boardingStop) return [];
   const activeKeys = new Set();
@@ -117,6 +119,8 @@ export function getSearchingSightings(
 
   const targetDirection = mode === "evening" ? "westbound" : "eastbound";
   const boardingKm = boardingStop.km;
+  const maxAgeSec = isOffline ? OFFLINE_SEARCHING_WINDOW_SEC : SEARCHING_WINDOW_SEC;
+  const maxResults = isOffline ? 12 : 6;
   const results = [];
 
   for (const s of Object.values(sightingsMap)) {
@@ -124,7 +128,7 @@ export function getSearchingSightings(
     if (activeKeys.has(s.key) || activeKeys.has(`plate::${s.plate}`)) continue;
 
     const ageSeconds = Math.max(0, Math.round(nowSec - s.gpsTimestamp));
-    if (ageSeconds > SEARCHING_WINDOW_SEC) continue;
+    if (ageSeconds > maxAgeSec) continue;
 
     // Only keep buses whose last known position was still approaching this stop
     const signedKm = mode === "morning" ? boardingKm - s.corridorKm : s.corridorKm - boardingKm;
@@ -156,5 +160,5 @@ export function getSearchingSightings(
   }
 
   results.sort((a, b) => a.ageSeconds - b.ageSeconds);
-  return results.slice(0, 6);
+  return results.slice(0, maxResults);
 }

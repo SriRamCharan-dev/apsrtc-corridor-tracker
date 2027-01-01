@@ -98,7 +98,9 @@ function BusRow({ bus, selected, onSelect }) {
         </div>
         <div className="bus-eta-box">
           <div className="bus-eta-main">
-            {bus.isSearching ? "—" : formatEtaRange(bus, { compact: true })}
+            {bus.isSearching || (bus.isStale && (bus.ageSeconds ?? 0) > 1800)
+              ? "—"
+              : formatEtaRange(bus, { compact: true })}
           </div>
           <div className={`bus-eta-sub ${leaveClass}`}>{leaveText}</div>
         </div>
@@ -107,7 +109,7 @@ function BusRow({ bus, selected, onSelect }) {
       <div className="bus-card-bottom">
         <span className="bus-location">
           <Navigation size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-          {bus.distanceKm} km away{bus.isSearching ? " (last seen)" : ""}
+          {bus.distanceKm} km away{bus.isSearching || bus.isStale ? " (last seen)" : ""}
         </span>
         <OccupancyMeter occupancy={bus.occupancy} compact />
         <span className="mono" style={{ fontSize: 11 }}>
@@ -507,8 +509,42 @@ export default function BusCardList({
             {isFeedOffline ? "Waiting for live GPS feed to recover" : "No active matching buses"}
           </strong>
           {isFeedOffline
-            ? "Because maps.reclaim.city is unreachable right now, live bus pins cannot load. Scheduled departures are listed below for reference."
+            ? lastKnownList.length > 0
+              ? "Showing the last-known bus positions below (matching pins on the map) plus scheduled departures for reference."
+              : "No recent live GPS snapshot is cached yet. Scheduled departures are listed below for reference."
             : 'We scan all ~6,000+ statewide APSRTC buses every 15s. Try "All coming" or check the last-known positions below.'}
+        </div>
+      )}
+
+      {/* Collapsible Last-Known & Old GPS Signal (>6 min or temporarily missing from live feed) */}
+      {lastKnownList.length > 0 && (
+        <div>
+          <button
+            type="button"
+            className="passed-toggle"
+            onClick={() => setShowOldSignal(!lastKnownExpanded)}
+            aria-expanded={lastKnownExpanded}
+          >
+            <span>Last known · Looking for GPS ({lastKnownList.length})</span>
+            {lastKnownExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          </button>
+          {lastKnownExpanded && (
+            <>
+              <div className="stale-section-note">
+                Keeps the last place each bus crossed (with IST time) while waiting for a fresh GPS ping — buses silent &gt;6m may already have passed or ended their trip.
+              </div>
+              <div className="bus-list" style={{ marginTop: 6 }}>
+                {lastKnownList.map((bus) => (
+                  <BusRow
+                    key={bus.isSearching ? `search-${bus.key || bus.id}` : bus.id}
+                    bus={bus}
+                    selected={selectedBusId === bus.id}
+                    onSelect={onSelectBus}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -561,38 +597,6 @@ export default function BusCardList({
               );
             })}
           </div>
-        </div>
-      )}
-
-      {/* Collapsible Last-Known & Old GPS Signal (>6 min or temporarily missing from live feed) */}
-      {lastKnownList.length > 0 && (
-        <div>
-          <button
-            type="button"
-            className="passed-toggle"
-            onClick={() => setShowOldSignal(!lastKnownExpanded)}
-            aria-expanded={lastKnownExpanded}
-          >
-            <span>Last known · Looking for GPS ({lastKnownList.length})</span>
-            {lastKnownExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-          </button>
-          {lastKnownExpanded && (
-            <>
-              <div className="stale-section-note">
-                Keeps the last place each bus crossed (with IST time) while waiting for a fresh GPS ping — buses silent &gt;6m may already have passed or ended their trip.
-              </div>
-              <div className="bus-list" style={{ marginTop: 6 }}>
-                {lastKnownList.map((bus) => (
-                  <BusRow
-                    key={bus.isSearching ? `search-${bus.key || bus.id}` : bus.id}
-                    bus={bus}
-                    selected={selectedBusId === bus.id}
-                    onSelect={onSelectBus}
-                  />
-                ))}
-              </div>
-            </>
-          )}
         </div>
       )}
 

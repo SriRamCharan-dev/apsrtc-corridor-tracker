@@ -319,7 +319,18 @@ def build_index(zip_path, output_path):
                     "n": row.get("trip_short_name", "").strip(),
                 }
 
-        # 6. Collect compact ordered canonical stop sequence per trip from stop_times.txt
+        # 6. Collect compact ordered canonical stop sequence + minute-of-day schedule per trip from stop_times.txt
+        def parse_gtfs_mins(val):
+            if not val:
+                return None
+            parts = val.strip().split(":")
+            if len(parts) < 2:
+                return None
+            try:
+                return (int(parts[0]) * 60 + int(parts[1])) % 1440
+            except ValueError:
+                return None
+
         trip_stops = collections.defaultdict(list)
         with z.open("stop_times.txt") as f:
             for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8")):
@@ -327,20 +338,23 @@ def build_index(zip_path, output_path):
                 if tid in trips_raw:
                     cidx = canonical_map.get(row["stop_id"])
                     if cidx is not None:
-                        trip_stops[tid].append((int(row["stop_sequence"]), cidx))
+                        t_mins = parse_gtfs_mins(row.get("departure_time") or row.get("arrival_time"))
+                        trip_stops[tid].append((int(row["stop_sequence"]), cidx, t_mins))
 
         trips_out = {}
         for tid, meta in trips_raw.items():
             seq_list = []
+            time_list = []
             seen = set()
-            for _, cidx in sorted(trip_stops.get(tid, [])):
+            for _, cidx, t_mins in sorted(trip_stops.get(tid, [])):
                 if cidx not in seen:
                     seen.add(cidx)
                     seq_list.append(cidx)
+                    time_list.append(t_mins)
             # Infer direction from stop sequence if shape endpoint diff was small
             if not meta["d"] and len(seq_list) >= 2:
                 meta["d"] = "E" if seq_list[-1] > seq_list[0] else "W"
-            # Compact tuple: [routeIdx, typeCode, headsign, dirHint, serviceNo, stopIndices]
+            # Compact tuple: [routeIdx, typeCode, headsign, dirHint, serviceNo, stopIndices, stopTimesMins]
             trips_out[tid] = [
                 meta["r"],
                 meta["t"],
@@ -348,6 +362,7 @@ def build_index(zip_path, output_path):
                 meta["d"],
                 meta["n"],
                 seq_list,
+                time_list,
             ]
 
         payload = {

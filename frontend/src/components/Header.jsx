@@ -8,9 +8,23 @@ export default function Header({
   isPolling,
   isPaused,
   hasError,
+  feedStatus,
   onManualRefresh,
   onOpenSettings,
 }) {
+  const isFeedOffline = feedStatus === "offline";
+  const isFeedCached = feedStatus === "cached";
+  const dotClass = hasError || isFeedOffline ? "error" : isFeedCached || isPaused ? "paused" : "";
+  const labelText = hasError
+    ? "Retry"
+    : isFeedOffline
+      ? "Feed offline"
+      : isFeedCached
+        ? "Cached"
+        : isPaused
+          ? "Paused"
+          : `Live · ${formatAge(lastUpdatedAgo)}`;
+
   return (
     <header className="app-header">
       <div className="brand-group">
@@ -52,19 +66,20 @@ export default function Header({
           type="button"
           className="sync-btn"
           onClick={onManualRefresh}
-          title={isPaused ? "Polling paused (tab hidden)" : "Refresh live bus feed"}
+          title={
+            isFeedOffline
+              ? "Upstream GPS feed offline — tap to retry"
+              : isPaused
+                ? "Polling paused (tab hidden)"
+                : "Refresh live bus feed"
+          }
         >
           {isPolling ? (
             <RefreshCw size={13} className="spin" />
           ) : (
-            <span
-              className={`sync-dot ${hasError ? "error" : isPaused ? "paused" : ""}`}
-              aria-hidden="true"
-            />
+            <span className={`sync-dot ${dotClass}`} aria-hidden="true" />
           )}
-          <span className="sync-label">
-            {hasError ? "Retry" : isPaused ? "Paused" : `Live · ${formatAge(lastUpdatedAgo)}`}
-          </span>
+          <span className="sync-label">{labelText}</span>
         </button>
         <button
           id="open-settings-btn"

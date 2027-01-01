@@ -1,15 +1,22 @@
-import { ingestCorridorVehicles } from "./corridorEngine.js";
+import { ingestCorridorVehicles, normalizeUpstreamError } from "./corridorEngine.js";
 
 const DEFAULT_VEHICLES_URL = "https://maps.reclaim.city/apsrtc/rt/vehicle_positions.json";
 const DEFAULT_STATUS_URL = "https://maps.reclaim.city/apsrtc/rt/status.json";
 const DEFAULT_TRIP_UPDATES_URL = "https://maps.reclaim.city/apsrtc/rt/trip_updates.json";
 const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS || 15000);
-const FETCH_TIMEOUT_MS = 12000;
+const FETCH_TIMEOUT_MS = 9000;
 
 export class CorridorPoller {
   constructor(index, options = {}) {
     this.index = index;
     this.vehiclesUrl = options.vehiclesUrl || process.env.UPSTREAM_VEHICLES_URL || DEFAULT_VEHICLES_URL;
+    this.fallbackVehiclesUrls = (
+      options.fallbackVehiclesUrls ||
+      String(process.env.UPSTREAM_VEHICLES_FALLBACK_URLS || "")
+        .split(",")
+        .map((u) => u.trim())
+        .filter(Boolean)
+    );
     this.statusUrl = options.statusUrl || process.env.UPSTREAM_STATUS_URL || DEFAULT_STATUS_URL;
     this.tripUpdatesUrl = options.tripUpdatesUrl || process.env.UPSTREAM_TRIP_UPDATES_URL || DEFAULT_TRIP_UPDATES_URL;
     this.pollIntervalMs = options.pollIntervalMs || POLL_INTERVAL_MS;
@@ -35,6 +42,7 @@ export class CorridorPoller {
       fetchedAt: null,
       feedTimestamp: null,
       lastError: null,
+      source: null,
       pollCount: 0,
       consecutiveFailures: 0,
     };
@@ -60,23 +68,43 @@ export class CorridorPoller {
     }
   }
 
+  async fetchVehiclesWithFallbacks() {
+    const urls = [this.vehiclesUrl, ...this.fallbackVehiclesUrls];
+    let lastErr = null;
+    let lastUrl = this.vehiclesUrl;
+    for (const url of urls) {
+      lastUrl = url;
+      try {
+        const data = await this.fetchJson(url);
+        return { data, url };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    const normalized = normalizeUpstreamError(lastErr, lastUrl);
+    const err = new Error(normalized.message);
+    err.code = normalized.code;
+    throw err;
+  }
+
   async pollOnce() {
     if (this.inFlight) return this.cache;
     this.inFlight = true;
     this.lastAttemptAt = Date.now();
 
     try {
-      const [vehiclesData, statusData, tripUpdatesData] = await Promise.all([
-        this.fetchJson(this.vehiclesUrl),
-        this.fetchJson(this.statusUrl).catch((err) => {
-          console.warn("[poller] status.json fetch failed (continuing):", err.message);
-          return null;
-        }),
-        this.fetchJson(this.tripUpdatesUrl).catch((err) => {
-          console.warn("[poller] trip_updates.json fetch failed (continuing):", err.message);
-          return null;
-        }),
-      ]);
+      const [{ data: vehiclesData, url: usedVehiclesUrl }, statusData, tripUpdatesData] =
+        await Promise.all([
+          this.fetchVehiclesWithFallbacks(),
+          this.fetchJson(this.statusUrl).catch((err) => {
+            console.warn("[poller] status.json fetch failed (continuing):", err.message);
+            return null;
+          }),
+          this.fetchJson(this.tripUpdatesUrl).catch((err) => {
+            console.warn("[poller] trip_updates.json fetch failed (continuing):", err.message);
+            return null;
+          }),
+        ]);
 
       const nowSec = Date.now() / 1000;
       const entities = Array.isArray(vehiclesData?.entity) ? vehiclesData.entity : [];
@@ -100,6 +128,7 @@ export class CorridorPoller {
         fetchedAt: Date.now(),
         feedTimestamp: Number(vehiclesData?.header?.timestamp || 0) || null,
         lastError: null,
+        source: usedVehiclesUrl === this.vehiclesUrl ? "reclaim.city" : usedVehiclesUrl,
         pollCount: this.cache.pollCount + 1,
         consecutiveFailures: 0,
       };
@@ -111,12 +140,16 @@ export class CorridorPoller {
       );
     } catch (err) {
       this.cache.consecutiveFailures += 1;
+      const normalized = err?.code
+        ? { code: err.code, message: err.message }
+        : normalizeUpstreamError(err, this.vehiclesUrl);
       this.cache.lastError = {
-        message: err.message || "Upstream fetch error",
+        code: normalized.code,
+        message: normalized.message,
         at: new Date().toISOString(),
       };
       console.error(
-        `[poller] failure #${this.cache.consecutiveFailures}: ${err.message}`
+        `[poller] failure #${this.cache.consecutiveFailures}: ${normalized.code} ${normalized.message}`
       );
     } finally {
       this.inFlight = false;

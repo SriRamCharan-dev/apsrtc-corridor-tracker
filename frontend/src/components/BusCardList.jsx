@@ -170,6 +170,17 @@ export default function BusCardList({
   const heroPosLine = heroBus ? formatPositionLine(heroBus, { includeNext: true }) : "";
   const passedBuses = data?.passedBuses || [];
   const isMorning = data?.mode !== "evening";
+  const isFeedOffline = Boolean(data?.feedStatus === "offline" || (data?.lastError && activeBuses.length === 0));
+  const fallbackLink = data?.fallbackLinks?.[0] || {
+    label: "APSRTC Live Track",
+    url: "https://www.apsrtclivetrack.com/",
+  };
+  const scheduledUpcoming = (data?.scheduledUpcoming || []).filter((item) => {
+    if (filter === "gate") return item.boardingCheck?.stopsAtYou === "yes";
+    if (filter === "express") return item.boardingCheck?.stopsAtYou === "maybe";
+    if (filter === "nonstop") return item.boardingCheck?.stopsAtYou === "no";
+    return true;
+  });
 
   // Explain calmly if any non-stop or Morampudi-bypass buses sit closer than the recommended bus
   const closerNonStops = heroBus
@@ -220,7 +231,7 @@ export default function BusCardList({
           <div className="route-context-meta">
             <span>{walkMins} min walk</span>
             <span>·</span>
-            <span>{activeBuses.length} active</span>
+            <span>{isFeedOffline ? "GPS offline" : `${activeBuses.length} active`}</span>
             {lastKnownList.length > 0 && (
               <>
                 <span>·</span>
@@ -245,9 +256,21 @@ export default function BusCardList({
       )}
 
       {!error && data?.lastError && (
-        <div className="notice-banner" role="status">
+        <div className="notice-banner error" role="alert">
           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-          <div>Upstream feed hiccupped ({data.lastError.message}). Retrying every 15 seconds.</div>
+          <div>
+            <strong>Live GPS feed temporarily offline.</strong> {data.lastError.message}{" "}
+            Retrying automatically every 15s. You can also check{" "}
+            <a
+              href={fallbackLink.url}
+              target="_blank"
+              rel="noreferrer"
+              className="notice-link"
+            >
+              {fallbackLink.label}
+            </a>
+            .
+          </div>
         </div>
       )}
 
@@ -391,21 +414,35 @@ export default function BusCardList({
           </div>
         </div>
       ) : (
-        <div className="hero-card empty">
+        <div className={`hero-card empty ${isFeedOffline ? "offline" : ""}`}>
           <div className="hero-eyebrow">
-            {isMorning ? "Eastbound · Morning Leg" : "Westbound · Evening Leg"}
+            {isFeedOffline
+              ? "Upstream GPS Outage"
+              : isMorning
+                ? "Eastbound · Morning Leg"
+                : "Westbound · Evening Leg"}
           </div>
           <h2 className="hero-countdown" style={{ fontSize: 23, marginTop: 8 }}>
-            {searchingBuses.length > 0 ? "Looking for live GPS" : "No buses coming right now"}
+            {isFeedOffline
+              ? "Live GPS feed offline"
+              : searchingBuses.length > 0
+                ? "Looking for live GPS"
+                : "No buses coming right now"}
           </h2>
           <p className="metric-sub" style={{ marginTop: 8, lineHeight: 1.5 }}>
-            {searchingBuses.length > 0
-              ? `Keeping ${searchingBuses.length} last-known ${
-                  searchingBuses.length === 1 ? "bus position" : "bus positions"
-                } below while waiting for a fresh GPS ping.`
-              : `No active ${isMorning ? "eastbound" : "westbound"} buses match this filter before ${
-                  data?.boardingStop?.shortName || "your stop"
-                }. Switch to "All coming" to see everything on ADB Road.`}
+            {isFeedOffline
+              ? scheduledUpcoming.length > 0
+                ? `maps.reclaim.city is not responding right now. Showing ${scheduledUpcoming.length} scheduled timetable ${
+                    scheduledUpcoming.length === 1 ? "departure" : "departures"
+                  } below (not live GPS) while retrying every 15s.`
+                : "maps.reclaim.city is not responding right now. Retrying every 15s — check APSRTC Live Track using the link above."
+              : searchingBuses.length > 0
+                ? `Keeping ${searchingBuses.length} last-known ${
+                    searchingBuses.length === 1 ? "bus position" : "bus positions"
+                  } below while waiting for a fresh GPS ping.`
+                : `No active ${isMorning ? "eastbound" : "westbound"} buses match this filter before ${
+                    data?.boardingStop?.shortName || "your stop"
+                  }. Switch to "All coming" to see everything on ADB Road.`}
           </p>
         </div>
       )}
@@ -449,7 +486,7 @@ export default function BusCardList({
       <div className="section-head">
         <span>Coming on ADB Rd ({activeBuses.length})</span>
         <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0 }}>
-          in arrival order
+          {isFeedOffline ? "live GPS unavailable" : "in arrival order"}
         </span>
       </div>
 
@@ -466,8 +503,64 @@ export default function BusCardList({
         </div>
       ) : (
         <div className="empty-state">
-          <strong>No active matching buses</strong>
-          We scan all ~6,000+ statewide APSRTC buses every 15s. Try &ldquo;All coming&rdquo; or check the last-known positions below.
+          <strong>
+            {isFeedOffline ? "Waiting for live GPS feed to recover" : "No active matching buses"}
+          </strong>
+          {isFeedOffline
+            ? "Because maps.reclaim.city is unreachable right now, live bus pins cannot load. Scheduled departures are listed below for reference."
+            : 'We scan all ~6,000+ statewide APSRTC buses every 15s. Try "All coming" or check the last-known positions below.'}
+        </div>
+      )}
+
+      {/* Scheduled Timetable Fallback (shown only when live GPS feed is down or no live buses are active) */}
+      {scheduledUpcoming.length > 0 && (isFeedOffline || activeBuses.length === 0) && (
+        <div>
+          <div className="section-head" style={{ marginTop: 6 }}>
+            <span>Scheduled timetable ({scheduledUpcoming.length})</span>
+            <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0 }}>
+              no live GPS
+            </span>
+          </div>
+          <div className="bus-list" style={{ marginTop: 8 }}>
+            {scheduledUpcoming.map((item) => {
+              const badge = getGateBadgeInfo(item);
+              return (
+                <div key={item.id} className="bus-card timetable-card">
+                  <div className="bus-card-top">
+                    <div className="bus-card-title">
+                      <div className="bus-plate-row">
+                        <span className="bus-plate">{item.depTimeLabel}</span>
+                        <span className="bus-type-text">{item.serviceLabel}</span>
+                      </div>
+                      <div className="bus-card-badges">
+                        <span className="badge badge-timetable">Timetable only</span>
+                        <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                      </div>
+                      {item.boardingCheck?.destLabel && (
+                        <div className="bus-dest-line">{item.boardingCheck.destLabel}</div>
+                      )}
+                    </div>
+                    <div className="bus-eta-box">
+                      <div className="bus-eta-main">
+                        {item.inMins <= 0 ? "Due" : `${item.inMins}m`}
+                      </div>
+                      <div className="bus-eta-sub skip">
+                        {item.interpolated ? "~est. sched." : "scheduled"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="bus-card-bottom">
+                    <span className="bus-location">{item.routeName}</span>
+                    {item.serviceNo && (
+                      <span className="mono" style={{ fontSize: 11 }}>
+                        Svc #{item.serviceNo}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

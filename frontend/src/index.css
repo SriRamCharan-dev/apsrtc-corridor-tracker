@@ -1885,3 +1885,33 @@ select {
   color: #475569;
 }
 
+.notice-link {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.hero-card.offline {
+  border-color: var(--danger-border);
+  background: linear-gradient(180deg, var(--danger-soft) 0%, #ffffff 55%);
+}
+
+.timetable-card {
+  cursor: default;
+  background: #f8fafc;
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+
+.timetable-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.badge-timetable {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+

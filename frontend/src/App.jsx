@@ -219,6 +219,7 @@ export default function App() {
         isPolling={isPolling}
         isPaused={isHidden}
         hasError={Boolean(error)}
+        feedStatus={data?.feedStatus}
         onManualRefresh={loadLive}
         onOpenSettings={() => setSettingsOpen(true)}
       />

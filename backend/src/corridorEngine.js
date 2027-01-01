@@ -77,6 +77,203 @@ export function formatIstClock(unixSec) {
   return IST_CLOCK_FMT.format(new Date(Number(unixSec) * 1000)).toUpperCase();
 }
 
+export function formatMinutesAsIstClock(minsOfDay) {
+  if (typeof minsOfDay !== "number" || !Number.isFinite(minsOfDay)) return "";
+  const m = ((Math.round(minsOfDay) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(m / 60);
+  const mm = String(m % 60).padStart(2, "0");
+  const period = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${mm} ${period}`;
+}
+
+export function getIstMinutesOfDay(unixSec = Date.now() / 1000) {
+  const istDate = new Date(Number(unixSec) * 1000 + 330 * 60 * 1000);
+  return istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+}
+
+/**
+ * Turn raw AbortError / HTTP 522 / fetch errors into clear commuter-facing messages.
+ */
+export function normalizeUpstreamError(err, url = "") {
+  let host = "maps.reclaim.city";
+  try {
+    if (url) host = new URL(url).host || host;
+  } catch {
+    // Keep default host label
+  }
+  const rawMsg = String(err?.message || err || "Upstream fetch error");
+  if (err?.name === "AbortError" || /aborted|timeout/i.test(rawMsg)) {
+    return {
+      code: "UPSTREAM_TIMEOUT",
+      message: `Live GPS feed (${host}) timed out — the data server may be temporarily offline.`,
+    };
+  }
+  const httpMatch = rawMsg.match(/HTTP\s+(\d{3})/i);
+  if (httpMatch) {
+    const status = Number(httpMatch[1]);
+    if (
+      status === 522 ||
+      status === 523 ||
+      status === 524 ||
+      status === 502 ||
+      status === 503 ||
+      status === 504
+    ) {
+      return {
+        code: `UPSTREAM_HTTP_${status}`,
+        message: `Live GPS feed (${host}) is temporarily unreachable (HTTP ${status}).`,
+      };
+    }
+    return {
+      code: `UPSTREAM_HTTP_${status}`,
+      message: `Live GPS feed (${host}) returned HTTP ${status}.`,
+    };
+  }
+  return {
+    code: "UPSTREAM_UNREACHABLE",
+    message: `Could not reach live GPS feed (${host}): ${rawMsg}`,
+  };
+}
+
+/**
+ * Build upcoming scheduled corridor departures from the static GTFS timetable inside
+ * corridor_index.json (clearly separated from live GPS pins for outage/empty-road fallback).
+ */
+export function buildScheduledUpcoming(
+  index,
+  { mode, boardingStop, destinationStop, includeNonStop = true, nowSec = Date.now() / 1000, limit = 8 }
+) {
+  const trips = index?.trips || {};
+  const stops = index?.stops || [];
+  const routes = index?.routes || [];
+  const serviceTypes = index?.serviceTypes || {};
+  if (!boardingStop || !stops.length) return [];
+
+  const targetDir = mode === "evening" ? "W" : "E";
+  const boardingIdx = stops.findIndex((s) => s.id === boardingStop.id);
+  const boardingKm = Number(boardingStop.km ?? 0);
+  const nowMins = getIstMinutesOfDay(nowSec);
+  const items = [];
+
+  for (const [tripId, tuple] of Object.entries(trips)) {
+    const [routeIdx, typeCode, headsign, dirHint, serviceNo, stopIdxs = [], stopTimes = []] = tuple;
+    if (dirHint !== targetDir) continue;
+    if (!Array.isArray(stopTimes) || !stopTimes.length) continue;
+
+    const sMeta = serviceTypes[typeCode] || {
+      label: typeCode,
+      category: "express",
+      stopsAtGate: "limited",
+    };
+    if (!includeNonStop && sMeta.category === "nonstop") continue;
+
+    const servesHiTech = stopIdxs.some((idx) =>
+      String(stops[idx]?.shortName || "").toLowerCase().includes("hi-tech")
+    );
+
+    let depMins = null;
+    let interpolated = false;
+    let viaMorampudi = false;
+
+    const directPos = boardingIdx >= 0 ? stopIdxs.indexOf(boardingIdx) : -1;
+    if (directPos >= 0 && typeof stopTimes[directPos] === "number") {
+      depMins = stopTimes[directPos];
+    } else if (boardingStop.id === "13121" && !servesHiTech) {
+      // Bypass trip that starts/stops at RJY Complex via Morampudi instead of Hi-Tech BS
+      const rjyIdx = stops.findIndex((s) => s.id === "12461");
+      const rjyPos = rjyIdx >= 0 ? stopIdxs.indexOf(rjyIdx) : -1;
+      if (rjyPos >= 0 && typeof stopTimes[rjyPos] === "number") {
+        depMins = stopTimes[rjyPos];
+        viaMorampudi = true;
+      }
+    } else {
+      // Interpolate linearly by road km between bracketing timed stops (e.g. Pragati Gate at 36.57 km)
+      const timed = [];
+      for (let i = 0; i < stopIdxs.length; i++) {
+        const s = stops[stopIdxs[i]];
+        const t = stopTimes[i];
+        if (s && typeof t === "number") {
+          timed.push({ km: s.km, mins: t });
+        }
+      }
+      timed.sort((a, b) => (targetDir === "E" ? a.km - b.km : b.km - a.km));
+      for (let i = 0; i < timed.length - 1; i++) {
+        const a = timed[i];
+        const b = timed[i + 1];
+        const minKm = Math.min(a.km, b.km);
+        const maxKm = Math.max(a.km, b.km);
+        if (boardingKm >= minKm && boardingKm <= maxKm && maxKm > minKm) {
+          const frac = Math.abs(boardingKm - a.km) / Math.abs(b.km - a.km);
+          const span = (((b.mins - a.mins) % 1440) + 1440) % 1440;
+          if (span <= 240) {
+            depMins = (a.mins + frac * span) % 1440;
+            interpolated = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (typeof depMins !== "number" || !Number.isFinite(depMins)) continue;
+
+    let diffMins = Math.round((((depMins - nowMins) % 1440) + 1440) % 1440);
+    if (diffMins > 1437) diffMins -= 1440; // allow -2..0m just-due departures
+    if (diffMins < -2 || diffMins > 180) continue;
+
+    const routeTuple = routes[routeIdx] || [];
+    const routeName = routeTuple[2] || "ADB Road Corridor";
+    const stopsAtYou = viaMorampudi
+      ? "no"
+      : boardingStop.id !== "surampalem-pragati" && directPos >= 0
+        ? "yes"
+        : sMeta.stopsAtGate === true
+          ? "yes"
+          : sMeta.stopsAtGate === false
+            ? "no"
+            : "maybe";
+    const boardingLabel = viaMorampudi
+      ? "Via Morampudi"
+      : stopsAtYou === "yes"
+        ? "Stops here"
+        : stopsAtYou === "no"
+          ? "Likely skips"
+          : "May stop";
+
+    const destMatch =
+      destinationStop?.id === "13121"
+        ? servesHiTech
+          ? "Stops at Hi-Tech BS"
+          : "Ends at RJY Complex"
+        : headsign
+          ? `→ ${headsign}`
+          : "";
+
+    items.push({
+      id: `sched::${tripId}`,
+      tripId,
+      routeName,
+      serviceLabel: sMeta.label,
+      serviceCategory: sMeta.category,
+      serviceNo: serviceNo || "",
+      headsign: headsign || "",
+      depTimeLabel: formatMinutesAsIstClock(depMins),
+      inMins: Math.max(0, diffMins),
+      interpolated,
+      routeVariant: viaMorampudi ? "via-morampudi" : servesHiTech ? "via-hitech" : "main",
+      boardingCheck: {
+        stopsAtYou,
+        boardingLabel,
+        destLabel: destMatch,
+      },
+      source: "timetable",
+    });
+  }
+
+  items.sort((a, b) => a.inMins - b.inMins || (a.boardingCheck.stopsAtYou === "yes" ? -1 : 1));
+  return items.slice(0, limit);
+}
+
 /**
  * Parse GTFS-RT trip_updates.json for trips in corridor_index.json so buses can
  * expose APSRTC's own published delay & next scheduled stop time alongside GPS.
@@ -1095,8 +1292,30 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     }
   }
 
+  const feedStatus = cachedSnapshot.lastError
+    ? cachedSnapshot.fetchedAt
+      ? "cached"
+      : "offline"
+    : cachedSnapshot.fetchedAt
+      ? "live"
+      : "offline";
+
+  const scheduledUpcoming =
+    feedStatus !== "live" || approaching.length === 0
+      ? buildScheduledUpcoming(index, {
+          mode,
+          boardingStop,
+          destinationStop,
+          includeNonStop,
+          nowSec,
+          limit: 8,
+        })
+      : [];
+
   return {
     mode,
+    feedStatus,
+    feedSource: cachedSnapshot.source || "reclaim.city",
     direction: targetDirection,
     bearingRange: mode === "morning" ? "60°–110° (Eastbound)" : "240°–290° (Westbound)",
     generatedAt: new Date(nowSec * 1000).toISOString(),
@@ -1127,6 +1346,7 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
       approachingNonStopCount: activeApproaching.filter((b) => b.boardingCheck.stopsAtYou === "no").length,
       passedCount: passed.length,
       oppositeCount,
+      scheduledCount: scheduledUpcoming.length,
       nextBusEtaMins: nextRecommended ? nextRecommended.etaMins : null,
       nextBusLeaveInMins: nextRecommended ? nextRecommended.leaveInMins : null,
     },
@@ -1134,6 +1354,10 @@ export function buildCorridorResponse(cachedSnapshot, index, params = {}, nowSec
     promotedHiTechFrom,
     buses: approaching,
     passedBuses: passed,
+    scheduledUpcoming,
+    fallbackLinks: [
+      { label: "APSRTC Live Track", url: "https://www.apsrtclivetrack.com/" },
+    ],
     lastError: cachedSnapshot.lastError,
   };
 }

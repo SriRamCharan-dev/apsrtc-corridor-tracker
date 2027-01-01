@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ingestCorridorVehicles } from "../../backend/src/corridorEngine.js";
+import { ingestCorridorVehicles, normalizeUpstreamError } from "../../backend/src/corridorEngine.js";
 
 const DEFAULT_VEHICLES_URL =
   process.env.UPSTREAM_VEHICLES_URL ||
   "https://maps.reclaim.city/apsrtc/rt/vehicle_positions.json";
+const FALLBACK_VEHICLES_URLS = String(process.env.UPSTREAM_VEHICLES_FALLBACK_URLS || "")
+  .split(",")
+  .map((u) => u.trim())
+  .filter(Boolean);
 const DEFAULT_STATUS_URL =
   process.env.UPSTREAM_STATUS_URL ||
   "https://maps.reclaim.city/apsrtc/rt/status.json";
@@ -14,7 +18,8 @@ const DEFAULT_TRIP_UPDATES_URL =
   "https://maps.reclaim.city/apsrtc/rt/trip_updates.json";
 
 export const CACHE_TTL_MS = Number(process.env.POLL_INTERVAL_MS || 15000);
-const FETCH_TIMEOUT_MS = 9000;
+const FAILURE_COOLDOWN_MS = Number(process.env.FAILURE_COOLDOWN_MS || 15000);
+const FETCH_TIMEOUT_MS = 6500;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -26,6 +31,7 @@ function getGlobalState() {
       inFlight: null,
       pollCount: 0,
       consecutiveFailures: 0,
+      lastFailureAt: 0,
       cache: {
         buses: [],
         stats: {
@@ -41,13 +47,14 @@ function getGlobalState() {
         fetchedAt: null,
         feedTimestamp: null,
         lastError: null,
+        source: null,
       },
     };
   }
   return globalThis.__apsrtcServerlessState;
 }
 
-/** Load the ~41 KB static ADB Road corridor index once per warm container. */
+/** Load the ~51 KB static ADB Road corridor index once per warm container. */
 export function getCorridorIndex() {
   const state = getGlobalState();
   if (state.index) return state.index;
@@ -92,17 +99,44 @@ async function fetchJson(url) {
   }
 }
 
+async function fetchVehiclesWithFallbacks() {
+  const urls = [DEFAULT_VEHICLES_URL, ...FALLBACK_VEHICLES_URLS];
+  let lastErr = null;
+  let lastUrl = DEFAULT_VEHICLES_URL;
+  for (const url of urls) {
+    lastUrl = url;
+    try {
+      const data = await fetchJson(url);
+      return { data, url };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  const normalized = normalizeUpstreamError(lastErr, lastUrl);
+  const err = new Error(normalized.message);
+  err.code = normalized.code;
+  err.url = lastUrl;
+  throw err;
+}
+
 /**
- * Singleflight 15s cached upstream fetch.
+ * Singleflight 15s cached upstream fetch with failure cooldown.
  * Multiple concurrent requests hitting the same warm Vercel instance share one
  * upstream fetch; Vercel's CDN (`s-maxage=15`) shields across edge POPs.
  */
 export async function getCorridorSnapshot({ force = false } = {}) {
   const state = getGlobalState();
   const index = getCorridorIndex();
-  const ageMs = state.cache.fetchedAt ? Date.now() - state.cache.fetchedAt : Infinity;
+  const nowMs = Date.now();
+  const ageMs = state.cache.fetchedAt ? nowMs - state.cache.fetchedAt : Infinity;
+  const failAgeMs = state.lastFailureAt ? nowMs - state.lastFailureAt : Infinity;
 
   if (!force && state.cache.fetchedAt && ageMs < CACHE_TTL_MS) {
+    return { snapshot: state.cache, index, cacheHit: true, state };
+  }
+
+  // Avoid stalling every request for 6.5s when upstream is actively timing out (e.g. Cloudflare 522)
+  if (!force && state.lastFailureAt && failAgeMs < FAILURE_COOLDOWN_MS) {
     return { snapshot: state.cache, index, cacheHit: true, state };
   }
 
@@ -113,11 +147,12 @@ export async function getCorridorSnapshot({ force = false } = {}) {
 
   state.inFlight = (async () => {
     try {
-      const [vehiclesData, statusData, tripUpdatesData] = await Promise.all([
-        fetchJson(DEFAULT_VEHICLES_URL),
-        fetchJson(DEFAULT_STATUS_URL).catch(() => null),
-        fetchJson(DEFAULT_TRIP_UPDATES_URL).catch(() => null),
-      ]);
+      const [{ data: vehiclesData, url: usedVehiclesUrl }, statusData, tripUpdatesData] =
+        await Promise.all([
+          fetchVehiclesWithFallbacks(),
+          fetchJson(DEFAULT_STATUS_URL).catch(() => null),
+          fetchJson(DEFAULT_TRIP_UPDATES_URL).catch(() => null),
+        ]);
 
       const nowSec = Date.now() / 1000;
       const entities = Array.isArray(vehiclesData?.entity) ? vehiclesData.entity : [];
@@ -131,6 +166,7 @@ export async function getCorridorSnapshot({ force = false } = {}) {
 
       state.pollCount += 1;
       state.consecutiveFailures = 0;
+      state.lastFailureAt = 0;
       state.cache = {
         buses,
         stats,
@@ -152,16 +188,23 @@ export async function getCorridorSnapshot({ force = false } = {}) {
         fetchedAt: Date.now(),
         feedTimestamp: Number(vehiclesData?.header?.timestamp || 0) || null,
         lastError: null,
+        source: usedVehiclesUrl === DEFAULT_VEHICLES_URL ? "reclaim.city" : usedVehiclesUrl,
       };
     } catch (err) {
       state.consecutiveFailures += 1;
+      state.lastFailureAt = Date.now();
+      const normalized = err?.code
+        ? { code: err.code, message: err.message }
+        : normalizeUpstreamError(err, DEFAULT_VEHICLES_URL);
       state.cache = {
         ...state.cache,
         lastError: {
-          message: err.message || "Upstream fetch error",
+          code: normalized.code,
+          message: normalized.message,
           at: new Date().toISOString(),
         },
       };
+      console.error("[feedCache] upstream failure:", normalized.code, normalized.message);
     } finally {
       state.inFlight = null;
     }

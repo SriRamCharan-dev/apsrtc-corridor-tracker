@@ -5,7 +5,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   buildCorridorResponse,
+  buildScheduledUpcoming,
   ingestCorridorVehicles,
+  normalizeUpstreamError,
   parseTripUpdates,
 } from "../src/corridorEngine.js";
 
@@ -515,4 +517,55 @@ test("unmatched r029 Rajahmundry city bus is included while NH-16 tn28 Tuni bus 
   assert.equal(snap.buses.some((b) => b.plate === "AP39Z5678"), false, "Expected tn28 NH-16 Tuni bus dropped");
   const r029 = snap.buses.find((b) => b.plate === "AP39Z1234");
   assert.equal(r029.positionContext?.landmark, "Devi Chowk");
+});
+
+test("normalizeUpstreamError translates AbortError and HTTP 522 into clear messages", () => {
+  const abortErr = Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+  const normAbort = normalizeUpstreamError(abortErr, "https://maps.reclaim.city/apsrtc/rt/vehicle_positions.json");
+  assert.equal(normAbort.code, "UPSTREAM_TIMEOUT");
+  assert.match(normAbort.message, /maps\.reclaim\.city.*timed out/i);
+
+  const norm522 = normalizeUpstreamError(
+    new Error("HTTP 522 from https://maps.reclaim.city/apsrtc/rt/vehicle_positions.json"),
+    "https://maps.reclaim.city/apsrtc/rt/vehicle_positions.json"
+  );
+  assert.equal(norm522.code, "UPSTREAM_HTTP_522");
+  assert.match(norm522.message, /HTTP 522/);
+});
+
+test("offline response exposes feedStatus=offline, fallbackLinks, and upcoming scheduled timetable departures", () => {
+  // 09:30 AM IST (04:00 UTC)
+  const morningNowSec = Date.UTC(2027, 0, 1, 4, 0, 0) / 1000;
+  const hiTech = index.stops.find((s) => s.id === "13121");
+  const pragati = index.stops.find((s) => s.id === "surampalem-pragati");
+
+  const mSched = buildScheduledUpcoming(index, {
+    mode: "morning",
+    boardingStop: hiTech,
+    destinationStop: pragati,
+    nowSec: morningNowSec,
+  });
+  assert.ok(mSched.length > 0, "Expected scheduled morning departures near 9:30 AM IST");
+  assert.equal(mSched[0].source, "timetable");
+  assert.match(mSched[0].depTimeLabel, /\d{1,2}:\d{2} (AM|PM)/);
+  assert.ok(mSched.every((s) => s.inMins >= 0 && s.inMins <= 180));
+
+  // Offline response at 4:30 PM IST (11:00 UTC) for Pragati Gate -> interpolated times
+  const eveningNowSec = Date.UTC(2027, 0, 1, 11, 0, 0) / 1000;
+  const offlineResp = buildCorridorResponse(
+    {
+      buses: [],
+      stats: { statewideCount: 0, matchedTripsTotal: 0, corridorActiveCount: 0, eastboundCount: 0, westboundCount: 0, staleCount: 0, liveCount: 0 },
+      upstreamStatus: null,
+      fetchedAt: null,
+      lastError: { code: "UPSTREAM_TIMEOUT", message: "Live GPS feed (maps.reclaim.city) timed out." },
+    },
+    index,
+    { mode: "evening", stopId: "surampalem-pragati", walkMins: 3 },
+    eveningNowSec
+  );
+  assert.equal(offlineResp.feedStatus, "offline");
+  assert.ok(offlineResp.scheduledUpcoming.length > 0, "Expected scheduled evening fallback departures");
+  assert.ok(offlineResp.scheduledUpcoming.some((s) => s.interpolated), "Expected Pragati Gate times interpolated between GTFS stops");
+  assert.equal(offlineResp.fallbackLinks[0].url, "https://www.apsrtclivetrack.com/");
 });
